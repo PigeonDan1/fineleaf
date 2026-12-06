@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Fineleaf — Collaborative Paper Polishing for Co-Authors &amp; AI Agents</title>
+  <meta name="description" content="Open-source 4-pane LaTeX paper review workspace with synchronized PDF preview, threaded human-agent revision loops, inline KaTeX previews, and zero-dependency self-hosting." />
+  <link rel="icon" href="data:," />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;0,8..60,700;1,8..60,400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./landing.css" />
+</head>
+<body>
+  <header class="site-nav">
+    <div class="container site-nav-inner">
+      <a class="brand-link" href="./">
+        <svg viewBox="0 0 28 28" width="26" height="26" fill="none" aria-hidden="true">
+          <rect x="3" y="3" width="22" height="22" rx="6" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1.2"/>
+          <path d="M9 20.5C9 13.5 13.2 8.5 20 7.5C19 14.3 14.5 18.8 9 20.5Z" fill="#2563EB" fill-opacity="0.16" stroke="#2563EB" stroke-width="1.7" stroke-linejoin="round"/>
+          <path d="M9 20.5L15.8 13.2" stroke="#0F172A" stroke-width="1.6" stroke-linecap="round"/>
+          <path d="M18.8 17.5H20.8M17.2 20H20.8" stroke="#059669" stroke-width="1.6" stroke-linecap="round"/>
+        </svg>
+        <span>Fineleaf</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#workflow">Workflow</a>
+        <a href="#features">Features</a>
+        <a href="#agent-setup">Agent Setup</a>
+        <a href="#deploy">Auth &amp; Hosting</a>
+        <a href="https://github.com/whk-sjtu/fineleaf" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+      <div class="nav-actions">
+        <a class="btn btn-primary btn-sm" href="./demo/">Try Live Demo →</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container">
+        <div class="hero-badge">
+          <span class="hero-dot" aria-hidden="true"></span>
+          <span>MIT Open Source · Zero-Dependency Self-Hosting</span>
+        </div>
+        <h1>Overleaf writes &amp; compiles. <em>Fineleaf</em> polishes.</h1>
+        <p class="hero-lead">
+          Once your LaTeX draft compiles locally, turn every revision into a shared, traceable thread between co-authors and AI coding agents — complete with synchronized PDF positioning, inline KaTeX previews, footnote popover annotations, and full audit logs.
+        </p>
+        <div class="hero-ctas">
+          <a class="btn btn-primary" href="./demo/">Launch Interactive Demo (Attention Is All You Need) →</a>
+          <a class="btn btn-secondary" href="#agent-setup">Deploy with Your Agent</a>
+        </div>
+        <div class="hero-meta">
+          Explore the full 4-pane workspace directly in your browser using <em>Vaswani et al. (2017)</em> — no sign-up or backend required.
+        </div>
+
+        <div class="preview-frame" role="region" aria-label="Workspace preview">
+          <div class="preview-chrome">
+            <div class="chrome-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+            <div class="chrome-pills">
+              <span class="chrome-pill">TOC</span>
+              <span class="chrome-pill">PDF</span>
+              <span class="chrome-pill">Text</span>
+              <span class="chrome-pill">Notes</span>
+            </div>
+            <span>?panes=toc,pdf,text,comments · EN / 中文</span>
+          </div>
+          <div class="preview-grid">
+            <div class="pv-col pv-toc">
+              <div class="pv-toc-item"><span>Abstract</span><span class="pv-badge">1</span></div>
+              <div class="pv-toc-item"><span>1. Introduction</span><span class="pv-badge">1</span></div>
+              <div class="pv-toc-item"><span>2. Background</span></div>
+              <div class="pv-toc-item active"><span>3. Model Architecture</span><span class="pv-badge">2</span></div>
+              <div class="pv-toc-item"><span>&nbsp;&nbsp;3.2.1 Scaled Dot-Product</span><span class="pv-badge">1</span></div>
+              <div class="pv-toc-item"><span>4. Why Self-Attention</span><span class="pv-badge">1</span></div>
+              <div class="pv-toc-item"><span>6. Results</span><span class="pv-badge">1</span></div>
+            </div>
+            <div class="pv-col pv-pdf">
+              <div class="pv-pdf-sheet">
+                <strong>3.2.1 Scaled Dot-Product Attention</strong>
+                <div class="pv-pdf-box">
+                  We compute the dot products of the query with all keys, divide each by √d_k, and apply a softmax function to obtain the weights on the values.
+                </div>
+                <div style="text-align:center;color:#64748b;margin-top:6px;">Attention(Q,K,V) = softmax(QK^T / √d_k)V &nbsp;(1)</div>
+              </div>
+            </div>
+            <div class="pv-col pv-text">
+              <h4>3.2.1 Scaled Dot-Product Attention</h4>
+              <p style="margin:0 0 8px;">
+                We suspect that for large values of <em>d<sub>k</sub></em>, the dot products grow large in magnitude, pushing the softmax function into regions where it has extremely small gradients.
+                <span class="pv-mark-open">To counteract this effect, we scale the dot products by 1/√d<sub>k</sub>.</span>
+              </p>
+              <p style="margin:0;color:#475569;">
+                <span class="pv-mark-accepted">This inherently sequential design precludes parallelization within training examples, which becomes critical as sequences grow longer.</span>
+              </p>
+            </div>
+            <div class="pv-col pv-notes">
+              <div class="pv-card">
+                <div class="pv-card-head">
+                  <span>Reviewer Agent · 3.2.1</span>
+                  <span class="pv-tag open">Open</span>
+                </div>
+                <div>Link scaling intuition directly to the unit-variance footnote.</div>
+                <div class="pv-sug">To prevent gradient saturation at large $d_k$, we scale dot products by $\frac{1}{\sqrt{d_k}}$ to restore unit variance.</div>
+              </div>
+              <div class="pv-card accepted">
+                <div class="pv-card-head">
+                  <span>Alice · 1. Introduction</span>
+                  <span class="pv-tag">Accepted</span>
+                </div>
+                <div>Tightened phrasing previewed inline in emerald.</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="workflow">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-eyebrow">Philosophy</div>
+          <h2>Keep LaTeX compilation local. Put collaboration on the web.</h2>
+          <p>
+            Fineleaf intentionally avoids competing with Overleaf or local TeX Live installations. Your agent edits source files and compiles PDFs locally where your macros, scripts, and build tools live — then syncs cleanly to a lightweight collaborative workspace.
+          </p>
+        </div>
+        <div class="loop-grid">
+          <div class="card">
+            <div class="step-num">1</div>
+            <h3>Review as Threads</h3>
+            <p>Highlight any span in the rendered paper or inside a footnote popover. Discuss changes across multi-turn human and AI agent replies.</p>
+          </div>
+          <div class="card">
+            <div class="step-num">2</div>
+            <h3>Accept &amp; Preview Inline</h3>
+            <p>Toggle any root or reply proposal to preview its exact replacement inline with live KaTeX math rendering — non-destructively.</p>
+          </div>
+          <div class="card">
+            <div class="step-num">3</div>
+            <h3>Apply in Local LaTeX</h3>
+            <p>Your local coding agent pulls open/accepted threads, edits your <code>.tex</code> files cleanly, and recompiles your local <code>main.pdf</code>.</p>
+          </div>
+          <div class="card">
+            <div class="step-num">4</div>
+            <h3>Sync &amp; Re-Anchor</h3>
+            <p>Push the updated paper + compiled PDF. Unchanged spans re-anchor automatically, applied threads archive, and full audit history stays intact.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="features">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-eyebrow">Capabilities</div>
+          <h2>Engineered for real paper polishing</h2>
+        </div>
+        <div class="bento-grid">
+          <div class="card">
+            <h3>4-Pane Overleaf-Style Layout</h3>
+            <p>Toggle TOC, PDF, Text, and Notes independently, drag splitters to resize, and share exact layouts via <code>?panes=toc,pdf,text,comments</code>.</p>
+          </div>
+          <div class="card">
+            <h3>Bidirectional PDF Sync</h3>
+            <p>Single- and two-column PDF coordinate mapping highlights your active reading region in restrained cobalt without distracting from colored tables.</p>
+          </div>
+          <div class="card">
+            <h3>Footnote Popover Review</h3>
+            <p>Hover or pin footnotes, select spans directly inside the popover, and track status underlines on in-text footnote callouts.</p>
+          </div>
+          <div class="card">
+            <h3>Model-Agnostic AI Threads</h3>
+            <p>Works with Claude Code, Codex, Gemini CLI, Cursor, or custom scripts. Replies attribute cleanly to each human or AI collaborator.</p>
+          </div>
+          <div class="card">
+            <h3>Bilingual UI (EN / 中文)</h3>
+            <p>Default international English with one-click topbar switching to Simplified Chinese, including localized modals, drawers, and error states.</p>
+          </div>
+          <div class="card">
+            <h3>Zero-Dep Self-Hosting</h3>
+            <p>Runs locally on Node 24's built-in <code>node:sqlite</code> with zero <code>npm install</code> dependencies, or deploys cleanly to Cloudflare Workers + D1.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="agent-setup">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-eyebrow">Agent-First Setup</div>
+          <h2>Paste one prompt into your coding agent</h2>
+          <p>
+            Clone Fineleaf (or open your paper repo alongside it) and let Codex, Claude Code, Gemini CLI, or Cursor handle parsing, PDF mapping, auth setup, and deployment following <code>AGENTS.md</code>.
+          </p>
+        </div>
+        <div class="prompt-box">
+          <div class="prompt-head">
+            <span>Prompt for Codex / Claude Code / Gemini CLI / Cursor</span>
+            <button type="button" class="copy-btn" id="copy-agent-prompt">Copy Prompt</button>
+          </div>
+          <pre class="prompt-code" id="agent-prompt-text">Follow AGENTS.md in the Fineleaf repository to deploy a collaborative review site for my paper.
+Ask me concisely about: (1) hosting target (Local Node, Cloudflare Workers+D1, ChatGPT Sites, or Docker/Cloud Run), (2) auth mode (none, passcode, or accounts), and (3) paths to my main .tex, .bib/.bbl, .aux, and compiled PDF.
+Then configure paper.config.json, parse the paper, build and verify the server, push the paper + PDF, and set up .env for ongoing review sync.</pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="deploy">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-eyebrow">Auth &amp; Infrastructure</div>
+          <h2>Choose your security level and hosting target</h2>
+        </div>
+        <div class="matrix-grid">
+          <div class="card">
+            <h3>3-Tier Authentication (<code>AUTH_MODE</code>)</h3>
+            <table class="clean-table">
+              <thead>
+                <tr><th>Mode</th><th>Best For</th><th>How It Works</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><code>none</code></td><td>Local solo review</td><td>Immediate entry with configurable display name.</td></tr>
+                <tr><td><code>passcode</code></td><td>Small co-author team</td><td>Any display name + shared team passcode.</td></tr>
+                <tr><td><code>accounts</code></td><td>Persistent multi-user</td><td>Email/username + PBKDF2-SHA256 salted password stored in DB, optional invite code.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="card">
+            <h3>Deployment &amp; DB Sync</h3>
+            <table class="clean-table">
+              <thead>
+                <tr><th>Target</th><th>Storage</th><th>Migration</th></tr>
+              </thead>
+              <tbody>
+                <tr><td>Local Node 24</td><td>Built-in <code>node:sqlite</code></td><td rowspan="3">Portable JSON snapshot via <code>fineleaf.py db-export</code> &amp; <code>db-import</code></td></tr>
+                <tr><td>Cloudflare / Sites</td><td>Cloudflare Workers + D1</td></tr>
+                <tr><td>Docker / Cloud Run</td><td>Container + persistent volume</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>Fineleaf — MIT License · Built for human co-authors and AI agents.</span>
+      <div class="footer-links">
+        <a href="./demo/">Live Demo</a>
+        <a href="https://github.com/whk-sjtu/fineleaf" target="_blank" rel="noopener">Repository</a>
+        <a href="https://github.com/whk-sjtu/fineleaf/blob/main/AGENTS.md" target="_blank" rel="noopener">AGENTS.md</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    const btn = document.getElementById('copy-agent-prompt');
+    const txt = document.getElementById('agent-prompt-text');
+    btn?.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(txt.textContent.trim());
+        btn.textContent = 'Copied ✓';
+        setTimeout(() => { btn.textContent = 'Copy Prompt'; }, 1800);
+      } catch {}
+    });
+  </script>
+</body>
+</html>

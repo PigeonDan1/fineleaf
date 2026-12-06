@@ -1,0 +1,116 @@
+# AGENTS.md — Fineleaf Agent Deployment & Review Protocol
+
+This guide instructs AI coding agents (Codex, Claude Code, Gemini CLI, Cursor, etc.) on how to deploy **Fineleaf** for a user's paper and participate in ongoing human–agent paper polishing loops.
+
+---
+
+## Core Boundaries (Do Not Violate)
+
+1. **LaTeX stays local**: NEVER attempt to add online TeX compilation or a web `.tex` editor unless explicitly asked to extend the project. Edit `.tex` locally, compile PDF locally (`pdflatex` / `xelatex` / `latexmk`), then sync artifacts to Fineleaf.
+2. **Zero secrets in tracked files**: NEVER commit `.env`, passcodes, `SYNC_API_KEY`, bearer tokens, or private user databases. Keep secrets in `.env` (already gitignored) or cloud secret stores (`wrangler secret put`, Cloud Run Secret Manager).
+3. **Traceable updates**: When applying accepted suggestions to `.tex`, always pass `--apply <comma-separated-ids>` during `push-paper` so applied threads archive cleanly with an audit entry.
+
+---
+
+## Part 1: Interactive Deployment Interview
+
+When a user asks you to set up or deploy Fineleaf for their paper, inspect their workspace first, then ask one concise confirmation covering any unknowns:
+
+1. **Hosting Target**:
+   - `local`: Local Node 24 server with built-in `node:sqlite` (`docs/deploy/local.md`)
+   - `cloudflare`: Cloudflare Workers + D1 (`docs/deploy/cloudflare.md`)
+   - `chatgpt-sites`: ChatGPT Sites hosting (`docs/deploy/chatgpt-sites.md`)
+   - `docker` / `cloud-run` / `vps`: Containerized Node 24 server (`docs/deploy/docker-cloud.md`)
+2. **Authentication Tier (`AUTH_MODE`)**:
+   - `none`: Solo local use, no login prompt (`AUTH_MODE=none`).
+   - `passcode`: Shared passcode + any display name (`AUTH_MODE=passcode`). Recommended for quick co-author collaboration.
+   - `accounts`: Email/username + salted password stored in database, optional invite code (`AUTH_MODE=accounts`). Recommended for long-lived multi-user deployments.
+3. **Paper Source Paths**:
+   - Path to main `.tex` file (e.g., `paper/main.tex`)
+   - Optional `.bib` or `.bbl` file and compiled `.aux` file (e.g., `outputs/main.aux`)
+   - Optional compiled `.pdf` path (e.g., `outputs/main.pdf`)
+4. **Sync Identity**:
+   - Agent display name for `FINELEAF_AGENT_NAME` (e.g., `"Codex"`, `"Claude"`, `"Gemini"`).
+
+---
+
+## Part 2: Step-by-Step Setup Checklist
+
+### Step A: Configure `.env` and `paper.config.json`
+
+1. Copy `.env.example` to `.env` (chmod `600 .env`) or run `python3 src/cli/fineleaf.py init`.
+2. Generate strong secrets when not provided by user:
+   - `SYNC_API_KEY`: at least 24 random URL-safe chars.
+   - `AUTH_TOKEN_SECRET`: random 32+ byte hex secret.
+   - `AUTH_PASSCODE` (if `AUTH_MODE=passcode`): user-chosen or random 8–12 char passcode.
+3. Create `paper.config.json` from `paper.config.example.json` pointing to the user's `.tex`, `.bib`/`.bbl`, `.aux`, and figure directories. Add any paper-specific LaTeX helper macros under `"unwrap_macros"` or `"drop_macros"` so the parsed HTML reads cleanly.
+
+### Step B: Parse & Verify Locally
+
+```bash
+python3 src/cli/fineleaf.py build
+```
+
+Inspect `public/paper_data.json` output summary:
+- Verify section structure, equations, figures (and generated PNGs in `public/figures/`), tables, footnotes, and references.
+- If the user has a compiled PDF, test mapping:
+  ```bash
+  python3 src/cli/fineleaf.py build --pdf /path/to/main.pdf
+  ```
+  Confirm `unmatched` blocks (if any) are acceptable or fix custom figure/caption macros in `paper.config.json`.
+
+### Step C: Deploy Target & Push Content
+
+- **Local / Docker / Cloud Run**:
+  1. Ensure Node `>= 24.0.0` is active (`node --version`).
+  2. Run `npm start` (or build Docker image per `docs/deploy/docker-cloud.md`).
+  3. If `AUTH_MODE=accounts`, create initial admin account via:
+     ```bash
+     python3 src/cli/fineleaf.py user add --username admin --email author@example.edu --role admin
+     ```
+- **Cloudflare Workers + D1 / ChatGPT Sites**:
+  1. Run `npm run build:worker` to generate `dist/worker/`.
+  2. Apply `drizzle/0000_init.sql` to D1 (see `docs/deploy/cloudflare.md`).
+  3. Set secrets (`AUTH_MODE`, `SYNC_API_KEY`, `AUTH_TOKEN_SECRET`, and `AUTH_PASSCODE` or `AUTH_INVITE_CODE`).
+  4. Deploy worker bundle, then verify `GET /api/health` returns `200 OK`.
+
+- **Push Paper & PDF**:
+  ```bash
+  python3 src/cli/fineleaf.py push-paper
+  python3 src/cli/fineleaf.py push-pdf /path/to/main.pdf
+  ```
+
+---
+
+## Part 3: Daily Human–Agent Paper Polishing Loop
+
+Whenever the user says *"sync feedback"*, *"update paper from comments"*, or *"reply to open threads"*:
+
+1. **Pull live review state**:
+   ```bash
+   python3 src/cli/fineleaf.py pull
+   ```
+   Read `data/live_pull.json`.
+2. **Inspect threads**:
+   - **Accepted threads** (`status == "accepted"`): Read `acceptedSource` (`"root"` or matching `reply.id`). Apply the accepted revision to the user's local `.tex` file faithfully, preserving surrounding LaTeX conventions.
+   - **Open threads awaiting agent input** (`status == "open"` whose latest message/reply is from a human asking a question or requesting alternatives): Answer accurately against the actual `.tex` / code / data, and attach a clean `--suggestion` if proposing replacement prose.
+3. **Compile local PDF** using the paper project's LaTeX toolchain (`latexmk` / `pdflatex`) and verify zero errors.
+4. **Push updates atomically**:
+   ```bash
+   python3 src/cli/fineleaf.py build
+   python3 src/cli/fineleaf.py push-paper --apply <comma-separated-applied-comment-ids>
+   python3 src/cli/fineleaf.py push-pdf /path/to/main.pdf
+   ```
+   Check the reported `orphaned` count. If any open thread became orphaned because surrounding text changed substantially, locate its new position and update or notify the user.
+5. **Post agent replies**:
+   ```bash
+   python3 src/cli/fineleaf.py reply <comment_id> --text "..." --suggestion "..."
+   ```
+
+---
+
+## Part 4: Repo Development Rules (Contributing to Fineleaf Itself)
+
+- Keep `src/core/` 100% Web-Standard Fetch API compatible (Node 24 + Cloudflare Workers).
+- Keep all frontend paths relative (`./...` or `import.meta.url`) so subpath hosting (e.g. GitHub Pages `/repo/`) always works.
+- Add or update tests in `tests/` (`npm test`) before finishing changes.

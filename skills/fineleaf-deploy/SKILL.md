@@ -1,0 +1,60 @@
+---
+name: fineleaf-deploy
+description: Deploy Fineleaf collaborative paper review for a user's LaTeX project (Local Node, Cloudflare Workers+D1, ChatGPT Sites, or Docker/Cloud Run) and run ongoing human-agent review sync loops.
+---
+
+# Fineleaf Deployment & Review Sync Skill
+
+Use this skill when a user wants to set up **Fineleaf** for an academic paper or synchronize review threads with local LaTeX edits.
+
+## Step 1: Gather Minimal User Preferences
+
+Before editing infrastructure or deploying, confirm:
+1. **Deployment platform**: `local` (Node 24 + `node:sqlite`), `cloudflare` (Workers + D1), `chatgpt-sites`, or `docker` / `cloud-run` / `vps`.
+2. **Auth mode (`AUTH_MODE`)**:
+   - `none` (local single-user, no login)
+   - `passcode` (shared team passcode + any display name)
+   - `accounts` (email/username + salted password in DB, optional invite code)
+3. **Source paths**: main `.tex`, optional `.bib` / `.bbl` / `.aux`, and compiled `.pdf`.
+4. **Agent attribution**: preferred `FINELEAF_AGENT_NAME` (e.g., `Claude`, `Codex`, `Gemini`).
+
+## Step 2: Configure & Build Paper Locally
+
+1. Generate `paper.config.json` and `.env`:
+   ```bash
+   python3 src/cli/fineleaf.py init --tex <MAIN_TEX> --pdf <MAIN_PDF>
+   ```
+2. Set `AUTH_MODE`, `SYNC_API_KEY`, `AUTH_TOKEN_SECRET`, and mode-specific env vars in `.env` (chmod `600 .env`).
+3. Test parsing locally:
+   ```bash
+   python3 src/cli/fineleaf.py build --pdf <MAIN_PDF>
+   ```
+   Verify all sections, equations, figures, tables, footnotes, and references parse cleanly without fatal errors. Add project-specific macros to `paper.config.json` under `unwrap_macros` / `drop_macros` if needed.
+
+## Step 3: Provision & Deploy Server
+
+Follow the matching platform guide in Fineleaf:
+- Local Node 24: `docs/deploy/local.md`
+- Cloudflare Workers + D1: `docs/deploy/cloudflare.md`
+- ChatGPT Sites: `docs/deploy/chatgpt-sites.md`
+- Docker / Google Cloud Run / VPS: `docs/deploy/docker-cloud.md`
+
+Then push initial paper and PDF:
+```bash
+python3 src/cli/fineleaf.py push-paper
+python3 src/cli/fineleaf.py push-pdf <MAIN_PDF>
+```
+
+If `AUTH_MODE=accounts` and signup is restricted, create accounts via CLI:
+```bash
+python3 src/cli/fineleaf.py user add --username <NAME> --email <EMAIL> --role admin
+```
+
+## Step 4: Ongoing Polishing Loop
+
+On each review cycle:
+1. `python3 src/cli/fineleaf.py pull` → inspect `data/live_pull.json`.
+2. Apply `accepted` suggestions to local `.tex` files; keep track of applied comment IDs.
+3. Recompile PDF locally (`latexmk` / `pdflatex`).
+4. `python3 src/cli/fineleaf.py build && python3 src/cli/fineleaf.py push-paper --apply <IDs> && python3 src/cli/fineleaf.py push-pdf <MAIN_PDF>`.
+5. Reply to `open` threads with `python3 src/cli/fineleaf.py reply <ID> --text "..." --suggestion "..."`.

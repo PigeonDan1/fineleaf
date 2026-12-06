@@ -1,0 +1,13 @@
+services:
+  fineleaf:
+    build: .
+    env_file: .env
+    environment:
+      HOST: 0.0.0.0
+      FINELEAF_DB_PATH: /app/data/fineleaf.db
+    ports:
+      - "127.0.0.1:${PORT:-3456}:${PORT:-3456}"
+    volumes:
+      - fineleaf-data:/app/data
+volumes:
+  fineleaf-data:

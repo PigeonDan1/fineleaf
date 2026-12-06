@@ -1,0 +1,13 @@
+{
+  "tex": "paper/main.tex",
+  "slug": "paper",
+  "defaultLang": "en",
+  "numbering": "auto",
+  "out": "public/paper_data.json",
+  "figures_dir": "public/figures",
+  "pdf_map": "data/pdf_map.json",
+  "unwrap_macros": {},
+  "drop_macros": {},
+  "math_macros": {},
+  "figure_map": {}
+}

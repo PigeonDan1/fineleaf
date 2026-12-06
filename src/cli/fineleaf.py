@@ -1,0 +1,282 @@
+#!/usr/bin/env python3
+"""Build a Fineleaf paper and synchronize it with a review server."""
+import argparse
+import base64
+import getpass
+import hashlib
+import json
+import os
+from pathlib import Path
+import secrets
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+from latex_parser import add_build_flags, build, load_config, write_json
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def load_env(path):
+    if not path.is_file():
+        return
+    values = {}
+    for raw in path.read_text(encoding="utf-8-sig").splitlines():
+        line = raw.strip().removeprefix("export ").strip()
+        key, sep, value = line.partition("=")
+        if not sep or not key.strip().isidentifier():
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+            value = value[1:-1]
+        else:
+            value = value.partition(" #")[0].strip()
+        values[key.strip()] = value
+    for key, value in values.items():
+        os.environ.setdefault(key, value)
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+class Client:
+    def __init__(self):
+        env = os.environ
+        self.url = (env.get("FINELEAF_URL") or env.get("REVIEW_URL") or "http://127.0.0.1:3456").rstrip("/")
+        url = urllib.parse.urlsplit(self.url)
+        if not url.hostname or url.username or url.password or url.query or url.fragment or not (
+            url.scheme in {"https", "http"}
+        ):
+            raise ValueError("FINELEAF_URL must be an HTTP or HTTPS URL without credentials, query, or fragment")
+        actor = env.get("FINELEAF_AGENT_NAME") or "Fineleaf Sync"
+        self.headers = {"User-Agent": "Fineleaf CLI/0.1", "Accept": "application/json",
+                        "Content-Type": "application/json", "X-Sync-Actor": actor}
+        sync_key = env.get("SYNC_API_KEY") or env.get("FINELEAF_SYNC_KEY")
+        token = env.get("FINELEAF_TOKEN") or env.get("REVIEW_TOKEN")
+        passcode = env.get("AUTH_PASSCODE") or env.get("REVIEW_PASSCODE")
+        if sync_key:
+            self.headers["X-Sync-Key"] = sync_key
+        elif token:
+            self.headers["Authorization"] = "Bearer " + token
+        elif passcode and env.get("AUTH_MODE", "passcode") == "passcode":
+            self.headers["X-Sync-Key"] = hashlib.sha256(("fineleaf-sync-v1:" + passcode).encode()).hexdigest()
+        # HTTP header field values are Latin-1. Send a compatible actor label if necessary.
+        self.headers["X-Sync-Actor"] = actor.encode("latin-1", errors="replace").decode("latin-1")
+        self.opener = urllib.request.build_opener(NoRedirect())
+
+    def request(self, path, body=None, method=None, include_headers=False):
+        data = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode() if body is not None else None
+        request = urllib.request.Request(self.url + path, data=data, headers=self.headers, method=method)
+        try:
+            with self.opener.open(request, timeout=60) as response:
+                result = json.load(response)
+                return (result, response.headers) if include_headers else result
+        except urllib.error.HTTPError as error:
+            try:
+                response = json.load(error)
+                message = response.get("error", error.reason)
+                code = response.get("code")
+            except (ValueError, AttributeError):
+                message, code = error.reason, None
+            raise ValueError(f"HTTP {error.code}: {message}" + (f" ({code})" if code else "")) from error
+
+
+def init(config_path, tex, pdf):
+    config = read_json(ROOT / "paper.config.example.json")
+    if tex:
+        config["tex"] = os.path.relpath(tex.resolve(), config_path.parent)
+    if pdf:
+        config["pdf"] = os.path.relpath(pdf.resolve(), config_path.parent)
+    if not config_path.exists():
+        write_json(config_path, config)
+        print(f"Created {config_path}")
+    env_path = config_path.parent / ".env"
+    if not env_path.exists():
+        template = (ROOT / ".env.example").read_text(encoding="utf-8")
+        values = {"AUTH_PASSCODE": secrets.token_urlsafe(9), "AUTH_TOKEN_SECRET": secrets.token_hex(32),
+                  "SYNC_API_KEY": secrets.token_urlsafe(32)}
+        fd = os.open(env_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            for line in template.splitlines():
+                key = line.partition("=")[0]
+                file.write((key + "=" + values[key] if key in values else line) + "\n")
+        print(f"Created {env_path}")
+
+
+def map_pdf(path, paper, layout):
+    try:
+        from pdf_map import build_map
+    except ImportError as error:
+        raise ValueError("Install PyMuPDF to map a PDF") from error
+    data = path.read_bytes()
+    mapping = build_map(data, paper, layout)
+    for warning in mapping["unmatched"]:
+        print(f"{warning['id']}: {warning['reason']}", file=sys.stderr)
+    return data, mapping
+
+
+def build_paper(config):
+    paper, warnings = build(config)
+    for warning in warnings:
+        print(warning, file=sys.stderr)
+    return paper
+
+
+def password_for(args):
+    return args.password or getpass.getpass("Password: ")
+
+
+def user_command(args, client):
+    path = "/api/admin/users"
+    if args.action == "list":
+        for user in client.request(path)["users"]:
+            print(f"{user['id']}\t{user['username']}\t{user['email'] or ''}\t{user['role']}")
+        return
+    if args.action == "add":
+        result = client.request(path, {"username": args.username, "email": args.email,
+                                       "password": password_for(args), "role": args.role})
+    else:
+        users = client.request(path)["users"]
+        matches = [u for u in users if args.identifier == u["id"] or args.identifier.casefold() in
+                   (u["username"].casefold(), (u["email"] or "").casefold())]
+        if len(matches) != 1:
+            raise ValueError("Use an unambiguous account ID, username, or email")
+        user = matches[0]
+        path += "/" + urllib.parse.quote(user["id"], safe="")
+        if args.action == "delete":
+            client.request(path, method="DELETE")
+            print(f"Deleted account {user['username']}")
+            return
+        result = client.request(path, {"password": password_for(args)}, "PATCH")
+    user = result["user"]
+    print(f"{user['username']} ({user['role']}) · {user['id']}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, help="paper config (default: ./paper.config.json)")
+    commands = parser.add_subparsers(dest="command", required=True)
+    init_parser = commands.add_parser("init", help="create a local config and .env")
+    init_parser.add_argument("--config", type=Path, default=argparse.SUPPRESS)
+    init_parser.add_argument("--tex", type=Path)
+    init_parser.add_argument("--pdf", type=Path)
+    build_parser = commands.add_parser("build", help="parse LaTeX and optionally map the PDF")
+    add_build_flags(build_parser, config_default=argparse.SUPPRESS)
+    build_parser.add_argument("--pdf", type=lambda value: Path(value).expanduser().resolve())
+    build_parser.add_argument("--layout", choices=["auto", "single", "double"], default="auto")
+    pull = commands.add_parser("pull", help="download the current review state")
+    pull.add_argument("--out", type=Path, default=Path("data/live_pull.json"))
+    push = commands.add_parser("push-paper", help="publish a paper and archive applied threads")
+    push.add_argument("--apply", default="", metavar="ID1,ID2")
+    push.add_argument("--paper", type=Path, help="publish prebuilt JSON instead of rebuilding")
+    pdf = commands.add_parser("push-pdf", help="map and publish a compiled PDF")
+    pdf.add_argument("path", nargs="?", type=Path)
+    pdf.add_argument("--layout", choices=["auto", "single", "double"], default="auto")
+    pdf.add_argument("--map", type=Path, help="use a previously built map")
+    commands.add_parser("push-comments", help="publish review comments").add_argument("file", type=Path)
+    reply = commands.add_parser("reply", help="reply to a thread as a review agent")
+    reply.add_argument("comment_id")
+    reply.add_argument("--text", required=True)
+    reply.add_argument("--suggestion", default="")
+    users = commands.add_parser("user", help="manage accounts").add_subparsers(dest="action", required=True)
+    users.add_parser("list")
+    add = users.add_parser("add")
+    add.add_argument("--username", required=True)
+    add.add_argument("--email")
+    add.add_argument("--password", help="omit to enter the password interactively")
+    add.add_argument("--role", choices=["admin", "reviewer"], default="reviewer")
+    passwd = users.add_parser("passwd")
+    passwd.add_argument("identifier")
+    passwd.add_argument("--password", help="omit to enter the password interactively")
+    users.add_parser("delete").add_argument("identifier")
+    commands.add_parser("db-export", help="export a portable review database snapshot").add_argument("file", type=Path)
+    commands.add_parser("db-import", help="restore a portable review database snapshot").add_argument("file", type=Path)
+
+    args = parser.parse_args()
+    config_path = (args.config or Path("paper.config.json")).expanduser().resolve()
+    if args.command == "init":
+        init(config_path, args.tex, args.pdf)
+        return
+    for path in dict.fromkeys((config_path.parent / ".env", Path.cwd() / ".env")):
+        load_env(path)
+    override = {key: getattr(args, key, None)
+                for key in ("tex", "bbl", "bib", "aux", "out", "figures_dir", "figure_map", "pdf")}
+    if args.command != "build":
+        override = {}
+    if args.command in {"build", "push-paper", "push-pdf"}:
+        config = load_config(config_path, **override)
+    if args.command == "build":
+        paper = build_paper(config)
+        print(f"{len(paper['blocks'])} blocks · {config['out']}")
+        if config["pdf"]:
+            _, mapping = map_pdf(config["pdf"], paper, args.layout)
+            write_json(config["pdf_map"], mapping)
+            print(f"{len(mapping['blocks'])}/{len(paper['blocks'])} blocks mapped · {config['pdf_map']}")
+        return
+
+    client = Client()
+    if args.command == "pull":
+        state = client.request("/api/state")
+        write_json(args.out, state, private=True)
+        print(f"Version {state['version']} · {len(state['comments'])} comments · {args.out}")
+    elif args.command == "push-paper":
+        if args.paper:
+            paper = read_json(args.paper)
+        elif config["tex"]:
+            paper = build_paper(config)
+        else:
+            paper = read_json(config["out"])
+        ids = [item.strip() for item in args.apply.split(",") if item.strip()]
+        result = client.request("/api/sync/paper", {"paper_data": paper, "appliedCommentIds": ids})
+        print(f"Version {result['version']} · {result['archived']} archived · {len(result['orphaned'])} orphaned")
+        if result["orphaned"]:
+            print(", ".join(result["orphaned"]))
+    elif args.command == "push-pdf":
+        path = args.path or config["pdf"]
+        if not path:
+            raise ValueError("Set pdf in paper.config.json or supply a PDF path")
+        paper, headers = client.request("/api/paper", include_headers=True)
+        if config["out"].is_file() and read_json(config["out"]) != paper:
+            raise ValueError("The local paper differs from the published version. Run push-paper first.")
+        if args.map:
+            data, mapping = path.read_bytes(), read_json(args.map)
+        else:
+            data, mapping = map_pdf(path, paper, args.layout)
+            write_json(config["pdf_map"], mapping)
+        result = client.request("/api/sync/pdf", {"pdf": base64.b64encode(data).decode("ascii"),
+                                                  "paperHash": headers["X-Paper-Hash"], "map": mapping})
+        print(f"{result['mappedBlocks']}/{result['totalBlocks']} blocks mapped · PDF {result['hash']}")
+    elif args.command == "push-comments":
+        value = read_json(args.file)
+        result = client.request("/api/sync/comments", {"comments": value if isinstance(value, list) else value["comments"]})
+        print(f"Version {result['version']} · {result['updated']} comments updated")
+    elif args.command == "reply":
+        path = "/api/comments/" + urllib.parse.quote(args.comment_id, safe="") + "/replies"
+        author = {"type": "ai", "name": os.environ.get("FINELEAF_AGENT_NAME") or "AI Reviewer",
+                  "model": os.environ.get("FINELEAF_AGENT_MODEL", "")}
+        result = client.request(path, {"text": args.text, "suggestion": args.suggestion, "author": author})
+        print(f"Version {result['version']} · Reply {result['reply']['id']}")
+    elif args.command == "user":
+        user_command(args, client)
+    elif args.command == "db-export":
+        snapshot = client.request("/api/db/export")
+        write_json(args.file, snapshot, private=True)
+        print(f"Exported version {snapshot['revision']} · {args.file}")
+    elif args.command == "db-import":
+        result = client.request("/api/db/import", read_json(args.file))
+        print(f"Restored version {result['revision']}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, KeyError, EOFError, RuntimeError) as error:
+        sys.exit(str(error))

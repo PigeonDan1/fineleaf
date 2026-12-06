@@ -1,0 +1,12 @@
+name = "fineleaf"
+main = "dist/worker/index.js"
+compatibility_date = "2025-09-01"
+
+[vars]
+AUTH_MODE = "passcode"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "fineleaf"
+database_id = "<database-id>"
+migrations_dir = "drizzle"

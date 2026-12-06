@@ -1,0 +1,9 @@
+{
+  "tex": "../../../../Artifacts/fineleaf/shared/demo-source/tex/ms.tex",
+  "pdf": "../../../../Artifacts/fineleaf/shared/demo-source/paper.pdf",
+  "out": "../../../../Artifacts/fineleaf/worktrees/main/demo-check/paper_data.json",
+  "figures_dir": "../../../../Artifacts/fineleaf/worktrees/main/demo-check/figures",
+  "pdf_map": "../../../../Artifacts/fineleaf/worktrees/main/demo-check/pdf_map.json",
+  "slug": "attention-is-all-you-need",
+  "numbering": "arabic"
+}

@@ -1,0 +1,1084 @@
+#!/usr/bin/env python3
+"""Convert a local LaTeX manuscript into Fineleaf's review document."""
+import argparse
+from collections import Counter
+from dataclasses import dataclass
+import hashlib
+import html
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import struct
+import sys
+import unicodedata
+
+
+COMMAND = re.compile(r"\\([a-zA-Z@]+|.)", re.S)
+PARAGRAPH = re.compile(r"\n[ \t]*\n|\\par\b")
+SPACE = re.compile(r"\s+")
+HEADING = {"section": 0, "subsection": 1, "subsubsection": 2}
+MATH_ENVS = {"equation", "align", "gather", "multline", "displaymath", "eqnarray"}
+FLOAT_ENVS = {"figure", "table"}
+STYLES = {"emph": "em", "textit": "em", "textsl": "em", "textbf": "strong", "texttt": "span",
+          "underline": "u", "textsuperscript": "sup", "textsubscript": "sub"}
+UNWRAP = {"text": 1, "textrm": 1, "textsf": 1, "textsc": 1, "mbox": 1,
+          "url": 1, "href": 2, "textcolor": 2, "colorbox": 2, "foreignlanguage": 2}
+DROP = {"label": 1, "hspace": 1, "vspace": 1, "rule": 2, "marginpar": 1, "color": 1,
+        "footnotemark": 0, "index": 1, "citeindex": 1, "smallskip": 0, "medskip": 0,
+        "bigskip": 0, "noindent": 0, "centering": 0, "maketitle": 0, "newpage": 0,
+        "clearpage": 0, "pagebreak": 0, "boldmath": 0, "unboldmath": 0, "and": 0,
+        "small": 0, "large": 0, "Large": 0, "normalsize": 0, "footnotesize": 0,
+        "bf": 0, "it": 0, "em": 0, "rm": 0, "sf": 0, "tt": 0}
+ACCENTS = {"'": "\u0301", "\x60": "\u0300", '"': "\u0308", "^": "\u0302", "~": "\u0303",
+           "=": "\u0304", ".": "\u0307", "c": "\u0327", "v": "\u030c", "u": "\u0306",
+           "H": "\u030b", "r": "\u030a", "k": "\u0328", "d": "\u0323", "b": "\u0331"}
+CHARS = {"%": "%", "&": "&", "$": "$", "_": "_", "#": "#", "{": "{", "}": "}",
+         " ": " ", ",": "\u2009", ";": " ", ":": " ", "!": "", "/": "", "\\": " ",
+         "L": "Ł", "l": "ł", "o": "ø", "O": "Ø", "ss": "ß", "ae": "æ", "AE": "Æ",
+         "oe": "œ", "OE": "Œ", "i": "ı", "j": "ȷ", "textbackslash": "\\",
+         "LaTeX": "LaTeX", "TeX": "TeX", "ldots": "…", "dots": "…", "newblock": " ",
+         "quad": " ", "qquad": " ", "enspace": " ", "space": " "}
+REF_KINDS = {"section": "Section", "subsection": "Section", "subsubsection": "Section",
+             "figure": "Figure", "table": "Table", "equation": "Equation"}
+CITES = {"cite", "citep", "citet", "citealp", "citealt", "citeauthor", "citeyear"}
+REFS = {"ref", "eqref", "autoref", "cref", "Cref", "pageref"}
+GRAPHIC_EXTENSIONS = (".pdf", ".png", ".jpg", ".jpeg", ".webp", ".svg")
+
+
+def skip_space(source, pos):
+    while pos < len(source) and source[pos].isspace():
+        pos += 1
+    return pos
+
+
+def group(source, pos, opening="{", closing="}"):
+    """Read a balanced group, honoring escapes and braces inside options."""
+    pos = skip_space(source, pos)
+    if pos >= len(source) or source[pos] != opening:
+        return None, pos
+    start = pos + 1
+    depth, braces = 1, 0
+    pos += 1
+    while pos < len(source):
+        ch = source[pos]
+        if ch == "\\":
+            pos += 2
+            continue
+        if opening != "{" and ch in "{}":
+            braces += 1 if ch == "{" else -1
+        if not braces:
+            if ch == opening:
+                depth += 1
+            if ch == closing:
+                depth -= 1
+                if not depth:
+                    return source[start:pos], pos + 1
+        pos += 1
+    raise ValueError(f"Unclosed LaTeX group near {source[start:start + 45]!r}")
+
+
+def arguments(source, pos, count, option_limit=None):
+    options, args = [], []
+    while option_limit is None or len(options) < option_limit:
+        option, end = group(source, pos, "[", "]")
+        if option is None:
+            break
+        options.append(option)
+        pos = end
+    for _ in range(count):
+        value, end = group(source, pos)
+        if value is None:
+            break
+        args.append(value)
+        pos = end
+    return options, args, pos
+
+
+def calls(source, names, count=1):
+    for match in re.finditer(r"\\(?:[a-zA-Z@]+|.)", source, re.S):
+        name = match[0][1:]
+        if name not in names:
+            continue
+        end = match.end() + (source[match.end():match.end() + 1] == "*")
+        opts, args, end = arguments(source, end, count)
+        if len(args) == count:
+            yield name, opts, args, match.start(), end
+
+
+def top_split(source, delimiter):
+    parts = []
+    start = pos = depth = 0
+    while pos < len(source):
+        char = source[pos]
+        if depth == 0 and source.startswith(delimiter, pos):
+            parts.append(source[start:pos])
+            pos += len(delimiter)
+            if delimiter == r"\\":
+                if source[pos:pos + 1] == "*":
+                    pos += 1
+                _, pos = group(source, pos, "[", "]")
+            start = pos
+        elif char == "\\":
+            pos += 2
+        else:
+            if char in "{}":
+                depth += 1 if char == "{" else -1
+            pos += 1
+    return [*parts, source[start:]]
+
+
+def split_paragraphs(source):
+    start = pos = depth = 0
+    while pos < len(source):
+        if depth == 0 and (separator := PARAGRAPH.match(source, pos)):
+            yield source[start:pos]
+            start = pos = separator.end()
+        elif source[pos] == "\\":
+            pos += 2
+        else:
+            if source[pos] in "{}":
+                depth += 1 if source[pos] == "{" else -1
+            pos += 1
+    yield source[start:]
+
+
+def strip_comments(source):
+    return re.sub(r"\\(?:[A-Za-z@]+|[^\n])|%[^\n]*(?:\n[ \t]*|$)",
+                  lambda m: "" if m[0].startswith("%") else m[0], source)
+
+
+def read_source(path, main_dir=None, stack=()):
+    path = path.resolve()
+    if path in stack:
+        raise ValueError(f"Circular LaTeX input: {path}")
+    root = main_dir or path.parent
+    source = strip_comments(path.read_text(encoding="utf-8-sig"))
+    source = re.sub(r"\\iffalse\b.*?\\fi\b", "", source, flags=re.S)
+    output, cursor = [], 0
+    for _, _, (name,), start, end in calls(source, {"input", "include"}):
+        if start < cursor:
+            continue
+        name = name.strip()
+        target = root / name
+        if not target.suffix:
+            target = target.with_suffix(".tex")
+        if not target.is_file() and path.parent != root:
+            nested = path.parent / name
+            target = nested if nested.suffix else nested.with_suffix(".tex")
+        output.extend((source[cursor:start], read_source(target, root, (*stack, path))))
+        cursor = end
+    return "".join((*output, source[cursor:]))
+
+
+def first_call(source, *names, default=""):
+    match = next(calls(source, set(names)), None)
+    return match[2][0] if match else default
+
+
+def environment(source, name, start):
+    pattern = re.compile(r"(?<!\\)\\(begin|end)\s*\{" + re.escape(name) + r"\}")
+    depth = 1
+    for match in pattern.finditer(source, start):
+        depth += 1 if match[1] == "begin" else -1
+        if depth == 0:
+            return source[start:match.start()], match.end()
+    raise ValueError(f"Unclosed LaTeX environment: {name}")
+
+
+def preamble_macros(source):
+    macros = {}
+    for match in re.finditer(r"\\(?:newcommand|renewcommand|providecommand)\*?\s*", source):
+        name, end = group(source, match.end())
+        if name is None:
+            command = COMMAND.match(source, end)
+            if not command:
+                continue
+            name, end = command[0], command.end()
+        options, args, _ = arguments(source, end, 1, 2)
+        if not args or not re.fullmatch(r"\\[A-Za-z@]+", name.strip()):
+            continue
+        arity = int(options[0]) if options and options[0].isdigit() else 0
+        if arity <= 1:
+            macros[name.strip()[1:]] = (arity, options[1:] or [], args[0])
+    return macros
+
+
+def configured_macros(value):
+    if isinstance(value, list):
+        value = dict.fromkeys(value, 1)
+    return {name.lstrip("\\"): count for name, count in value.items()}
+
+
+def plain(value):
+    return html.unescape(re.sub(r"<[^>]+>", "", value))
+
+
+def slugify(text):
+    ascii_text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", "-", ascii_text).strip("-")
+
+
+def roman(number):
+    parts = []
+    for value, numeral in ((1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"),
+                           (90, "XC"), (50, "L"), (40, "XL"), (10, "X"), (9, "IX"),
+                           (5, "V"), (4, "IV"), (1, "I")):
+        count, number = divmod(number, value)
+        parts.append(numeral * count)
+    return "".join(parts)
+
+
+def bibitems(source):
+    for match in re.finditer(r"\\begin\s*\{thebibliography\}\s*\{[^}]*\}", source):
+        content, _ = environment(source, "thebibliography", match.end())
+        markers = list(calls(content, {"bibitem"}))
+        for index, (_, options, (key,), _, end) in enumerate(markers):
+            stop = markers[index + 1][3] if index + 1 < len(markers) else len(content)
+            yield key, options[0] if options else "", content[end:stop]
+
+
+def bibtex(source):
+    """Read common BibTeX fields, including nested braces and concatenated values."""
+    macros = {}
+    cursor = 0
+    start = re.compile(r"@([a-z]+)\s*([{(])", re.I)
+    while match := start.search(source, cursor):
+        opener = match[2]
+        entry, cursor = group(source, match.end() - 1, opener, "}" if opener == "{" else ")")
+        kind = match[1].lower()
+        if kind in {"comment", "preamble"}:
+            continue
+        key, _, fields = entry.partition(",") if kind != "string" else ("", "", entry)
+        data = {}
+        pos = 0
+        while field := re.match(r"\s*,?\s*([a-z][\w-]*)\s*=\s*", fields[pos:], re.I):
+            pos += field.end()
+            values = []
+            while pos < len(fields):
+                if fields[pos] == "{":
+                    value, pos = group(fields, pos)
+                elif fields[pos] == '"':
+                    end = re.search(r'(?<!\\)"', fields[pos + 1:])
+                    if not end:
+                        raise ValueError(f"Unclosed BibTeX field in {key}")
+                    value = fields[pos + 1:pos + 1 + end.start()]
+                    pos += end.end() + 1
+                else:
+                    bare = re.match(r"[^,\s#]+", fields[pos:])
+                    if not bare:
+                        break
+                    value = macros.get(bare[0].lower(), bare[0])
+                    pos += len(bare[0])
+                values.append(value)
+                pos = skip_space(fields, pos)
+                if fields[pos:pos + 1] != "#":
+                    break
+                pos = skip_space(fields, pos + 1)
+            data[field[1].lower()] = "".join(values)
+        if kind == "string":
+            macros.update(data)
+            continue
+        author = re.sub(r"\s+and\s+", ", ", data.get("author", data.get("editor", "")))
+        summary = ". ".join(value.rstrip(".") for value in (
+            author, data.get("title"), data.get("journal") or data.get("booktitle") or data.get("publisher"),
+            data.get("year"),
+        ) if value)
+        if key.strip():
+            yield key.strip(), "", summary + ("." if summary else key.strip())
+
+
+@dataclass
+class Block:
+    kind: str
+    raw: str
+    id: str = ""
+    number: str = ""
+    anchor: str = ""
+    labels: tuple = ()
+    options: tuple = ()
+
+
+EVENTS = re.compile(
+    r"\\(section|subsection|subsubsection|paragraph|keywords|appendix|begin)(\*)?(?![A-Za-z@])|"
+    r"\\\[|(?<!\\)\$\$"
+)
+
+
+def block_events(source):
+    """Yield prose and structural blocks in source order."""
+    cursor = search = 0
+    while match := EVENTS.search(source, search):
+        search = match.end()
+        command, starred = match[1], bool(match[2])
+        if match[0] in (r"\[", "$$"):
+            close = r"\]" if match[0] == r"\[" else "$$"
+            end = source.find(close, search)
+            if end == -1:
+                continue
+            block, end = Block("equation", source[search:end], options=(True, "displaymath")), end + len(close)
+        elif command == "appendix":
+            block, end = Block("appendix", ""), search
+        else:
+            _, args, start = arguments(source, search, 1)
+            if not args:
+                continue
+            text = args[0]
+            if command == "begin":
+                kind = text.rstrip("*")
+                if kind not in MATH_ENVS | FLOAT_ENVS | {
+                    "thebibliography", "abstract", "keywords", "IEEEkeywords", "itemize", "enumerate", "ack", "acknowledgments"
+                }:
+                    continue
+                options, _, start = arguments(source, start, 0, 1)
+                raw, end = environment(source, text, start)
+                if kind in MATH_ENVS:
+                    block = Block("equation", raw, options=(text.endswith("*") or kind == "displaymath", kind))
+                else:
+                    block = Block({"IEEEkeywords": "keywords", "enumerate": "itemize"}.get(kind, kind),
+                                  raw, options=(kind == "enumerate",))
+            else:
+                block, end = Block(command, text, options=(starred,)), start
+                labels = []
+                while re.match(r"\s*\\label\b", source[end:]):
+                    label_start = re.match(r"\s*\\label\b", source[end:]).end() + end
+                    label, next_end = group(source, label_start)
+                    if label is None:
+                        break
+                    labels.append(label)
+                    end = next_end
+                block.labels = tuple(labels)
+        if match.start() > cursor:
+            yield Block("prose", source[cursor:match.start()])
+        yield block
+        search = cursor = end
+    if cursor < len(source):
+        yield Block("prose", source[cursor:])
+
+
+def read_aux(path, seen=None):
+    if not path or not path.is_file():
+        return {}
+    seen = set() if seen is None else seen
+    path = path.resolve()
+    if path in seen:
+        return {}
+    seen.add(path)
+    labels = {}
+    source = strip_comments(path.read_text(encoding="utf-8", errors="replace"))
+    for _, _, (label, raw), _, _ in calls(source, {"newlabel"}, 2):
+        if label.endswith("@cref"):
+            continue
+        number, pos = group(raw, 0)
+        page, pos = group(raw, pos)
+        _, pos = group(raw, pos)
+        anchor, _ = group(raw, pos)
+        if number:
+            labels[label] = (number, page, (anchor or "").partition(".")[0])
+    for _, _, (name,), _, _ in calls(source, {"@input"}):
+        labels.update(read_aux(path.parent / name, seen))
+    return labels
+
+
+class Parser:
+    def __init__(self, config, tex, source, figures_dir, bib, bbl, aux):
+        self.config = config
+        self.root = tex.parent
+        self.figures_dir = figures_dir
+        self.footnotes, self.warnings = [], []
+        self.labels = {}
+        self.aux = read_aux(aux)
+        match = re.search(r"\\begin\s*\{document\}", source)
+        self.preamble, body = (source[:match.start()], source[match.end():]) if match else ("", source)
+        body = re.split(r"\\end\s*\{document\}", body, maxsplit=1)[0]
+        before, marker, after = body.partition(r"\maketitle")
+        self.macros = preamble_macros(self.preamble)
+        metadata = {"title", "author", "affiliation", "institute", "address", "email"}
+        if marker:
+            self.preamble += "\n" + before
+            has_front_matter = re.search(r"\\(?:begin\s*\{(?:abstract|IEEEkeywords|keywords)\}|keywords\b)", before)
+            if has_front_matter:
+                for _, _, _, start, end in reversed(list(calls(before, metadata))):
+                    before = before[:start] + before[end:]
+                body = before + "\n" + after
+            else:
+                body = after
+        self.body = body
+        self.unwrap = UNWRAP | configured_macros(config.get("unwrap_macros", {}))
+        self.drop = DROP | configured_macros(config.get("drop_macros", {}))
+        self.math_macros = {name.lstrip("\\"): value for name, value in config.get("math_macros", {}).items()}
+        self.references, self.citation_labels = {}, {}
+        self.figures, self.used_filenames = {}, set()
+        graphicspath = first_call(self.preamble, "graphicspath")
+        self.graphic_dirs = [self.root]
+        pos = 0
+        while pos < len(graphicspath):
+            value, pos = group(graphicspath, pos)
+            if value is None:
+                break
+            self.graphic_dirs.append(self.root / value.strip())
+        refs = {}
+        if bbl:
+            refs.update((key, (label, text)) for key, label, text in bibitems(read_source(bbl)))
+        for key, label, text in bibitems(self.body):
+            refs.setdefault(key, (label, text))
+        compiled_keys = list(refs)
+        for b in bib:
+            for key, label, text in bibtex(strip_comments(b.read_text(encoding="utf-8-sig"))):
+                refs.setdefault(key, (label, text))
+        cited = [key.strip() for _, _, (keys,), _, _ in calls(self.body, CITES) for key in keys.split(",")]
+        for key in dict.fromkeys(compiled_keys + cited + list(refs)):
+            if not key or key == "*":
+                continue
+            label, raw = refs.get(key, ("", key))
+            self.references[key] = {"num": len(self.references) + 1, "key": key, "text": raw}
+            label_parts = re.match(r"(.*?)\s*\(([^()]*)\)", label)
+            author, year = label_parts.groups() if label_parts else ("", "")
+            self.citation_labels[key] = (label, author, year)
+            if key not in refs:
+                self.warnings.append(f"Missing bibliography entry: {key}")
+
+    def add_footnote(self, raw):
+        num = len(self.footnotes) + 1
+        note = {"num": num, "html": ""}
+        self.footnotes.append(note)
+        note["html"] = self.inline(raw)
+        return num
+
+    def math(self, source, depth=0):
+        if depth > 12:
+            return source
+        # KaTeX understands frac; nicefrac is provided by a separate LaTeX package.
+        source = re.sub(r"\\nicefrac\b", lambda _: r"\frac", source)
+        output, pos = [], 0
+        while match := COMMAND.search(source, pos):
+            output.append(source[pos:match.start()])
+            name = match[1]
+            pos = match.end()
+            if name in self.math_macros:
+                replacement = self.math_macros[name]
+                arity = int("#1" in replacement)
+                defaults = []
+            elif name in self.macros:
+                arity, defaults, replacement = self.macros[name]
+            else:
+                output.append(match[0])
+                continue
+            opts, args, end = arguments(source, pos, arity if not defaults else 0, int(bool(defaults)))
+            if defaults:
+                args = [opts[0] if opts else defaults[0]]
+            if len(args) < arity:
+                output.append(match[0])
+                continue
+            if args:
+                replacement = replacement.replace("#1", args[0])
+            output.append(self.math(replacement, depth + 1))
+            if arity == 0 and re.search(r"\\[A-Za-z]+$", replacement) and re.match(r"\s+[A-Za-z]", source[pos:]):
+                output.append("{}")
+            pos = end
+        output.append(source[pos:])
+        return SPACE.sub(" ", "".join(output)).strip()
+
+    def citation(self, name, keys, options, depth):
+        links = []
+        for key in map(str.strip, keys.split(",")):
+            ref = self.references.get(key)
+            if not ref:
+                continue
+            number = ref["num"]
+            label, author, year = self.citation_labels[key]
+            if name in ("citet", "citealt") and author and year:
+                author = plain(self.inline(author, depth + 1))
+                display = f"{author} ({year})" if name == "citet" else f"{author} {year}"
+            elif name == "citeauthor" and author:
+                display = author
+            elif name == "citeyear" and year:
+                display = year
+            else:
+                display = label if label.isdecimal() else str(number)
+            target = key if re.fullmatch(r"[\w.:-]+", key, re.ASCII) else str(number)
+            links.append(f'<a class="cite-link" href="#ref-{target}" data-cite-key="{html.escape(key)}">'
+                         f'{html.escape(display)}</a>')
+        if not links:
+            return html.escape(keys)
+        value = ", ".join(links)
+        if options:
+            value += ", " + self.inline(options[-1], depth + 1)
+        if len(options) > 1:
+            value = self.inline(options[0], depth + 1) + " " + value
+        if name in ("cite", "citep"):
+            value = "[" + value + "]"
+        return f'<span class="cite-group">{value}</span>'
+
+    def reference(self, command, keys):
+        links = []
+        for label in map(str.strip, keys.split(",")):
+            number, target, kind = self.labels.get(label, ("", "", ""))
+            if aux := self.aux.get(label):
+                number, page, aux_kind = aux
+                kind = kind or aux_kind
+                if command == "pageref":
+                    number = page or number
+            if not number:
+                links.append(html.escape(label))
+                continue
+            display = html.escape(number)
+            if command == "eqref":
+                display = "(" + display + ")"
+            elif command in ("autoref", "cref", "Cref") and kind in REF_KINDS:
+                prefix = REF_KINDS[kind]
+                display = (prefix.lower() if command == "cref" else prefix) + " " + display
+            if target:
+                display = f'<a href="#{target}">{display}</a>'
+            links.append(display)
+        return ", ".join(links)
+
+    def inline(self, source, depth=0):
+        if depth > 20:
+            return html.escape(source)
+        output, pos = [], 0
+
+        def render(raw):
+            return self.inline(raw, depth + 1)
+
+        while pos < len(source):
+            char = source[pos]
+            if char == "{":
+                value, pos = group(source, pos)
+                output.append(render(value))
+                continue
+            if char == "$" or source.startswith(r"\(", pos):
+                opening = 1 if char == "$" else 2
+                close = r"(?<!\\)\$" if char == "$" else r"\\\)"
+                match = re.search(close, source[pos + opening:])
+                if match:
+                    start = pos + opening
+                    output.append("$" + html.escape(self.math(source[start:start + match.start()])) + "$")
+                    pos = start + match.end()
+                    continue
+            command = COMMAND.match(source, pos)
+            if not command:
+                stop = pos + 1
+                while stop < len(source) and source[stop] not in ("\\", "$", "{"):
+                    stop += 1
+                text = source[pos:stop].replace("~", "\u00a0").replace("\x60\x60", "“").replace("''", "”")
+                text = text.replace("---", "—").replace("--", "–")
+                output.append(html.escape(text))
+                pos = stop
+                continue
+            name = command[1]
+            pos = command.end()
+            if len(name) > 1 and source[pos:pos + 1] == "*":
+                pos += 1
+            if name in ACCENTS:
+                value, end = group(source, pos)
+                if value is None and end < len(source) and source[end].isalpha():
+                    value, end = source[end], end + 1
+                if value:
+                    letters = plain(render(value)).replace("ı", "i").replace("ȷ", "j")
+                    output.append(html.escape(unicodedata.normalize("NFC", letters + ACCENTS[name])))
+                    pos = end
+                    continue
+            if name in CHARS:
+                output.append(html.escape(CHARS[name]))
+                if name.isalpha():
+                    pos = skip_space(source, pos)
+                continue
+            if name == "verb":
+                end = source.find(source[pos], pos + 1) if pos < len(source) else -1
+                if end != -1:
+                    output.append(html.escape(source[pos + 1:end]))
+                    pos = end + 1
+                continue
+            if name in self.drop or name in self.unwrap or name in STYLES or name in CITES | REFS | {
+                "footnote", "footnotetext", "thanks", "nicefrac", "frac", "begin", "end"
+            }:
+                count = self.drop.get(name, self.unwrap.get(name, 2 if name in {"frac", "nicefrac"} else 1))
+                options, args, pos = arguments(source, pos, count)
+                if name in self.drop or name in {"begin", "end"} or len(args) != count:
+                    continue
+                if name in STYLES:
+                    tag = STYLES[name]
+                    output.append(f"<{tag}>{render(args[0])}</{tag}>")
+                elif name in CITES:
+                    output.append(self.citation(name, args[0], options, depth))
+                elif name in REFS:
+                    output.append(self.reference(name, args[0]))
+                elif name in {"footnote", "footnotetext", "thanks"}:
+                    num = self.add_footnote(args[0])
+                    output.append(f'<sup class="fn-ref" data-fn="{num}" title="Footnote {num}">'
+                                  f'<a href="#fn-{num}">{num}</a></sup>')
+                elif name in {"nicefrac", "frac"}:
+                    output.append("$" + html.escape(r"\frac" + "{" + self.math(args[0]) + "}{" + self.math(args[1]) + "}") + "$")
+                else:
+                    output.append(render(args[-1]) if args else "")
+                continue
+            if name in self.macros:
+                arity, defaults, replacement = self.macros[name]
+                options, args, end = arguments(source, pos, arity if not defaults else 0, int(bool(defaults)))
+                if defaults:
+                    args = [options[0] if options else defaults[0]]
+                if len(args) == arity:
+                    output.append(render(replacement.replace("#1", args[0]) if args else replacement))
+                    pos = end if arity else skip_space(source, end)
+                continue
+            # An unfamiliar formatting macro's braced arguments remain as prose.
+        return SPACE.sub(" ", "".join(output)).strip()
+
+    def metadata(self):
+        title = plain(self.inline(first_call(self.preamble, "title", default=self.config.get("title", ""))))
+        names, affiliations = [], []
+        for _, _, (raw,), _, _ in calls(self.preamble, {"author"}):
+            thanks = list(calls(raw, {"thanks"}))
+            for _, _, (note,), _, _ in thanks:
+                self.add_footnote(note)
+            for _, _, _, start, end in reversed(thanks):
+                raw = raw[:start] + raw[end:]
+            named = [args[0] for _, _, args, _, _ in calls(raw, {"IEEEauthorblockN"})]
+            addressed = [args[0] for _, _, args, _, _ in calls(raw, {"IEEEauthorblockA"})]
+            if named:
+                names.extend(plain(self.inline(name)) for name in named)
+                affiliations.extend(plain(self.inline(address)) for address in addressed)
+                continue
+            for author in re.split(r"\\(?:AND|And|and)\b", raw):
+                lines = [plain(self.inline(line)).strip() for line in top_split(author, r"\\")]
+                lines = [line for line in lines if line and "@" not in line]
+                if lines:
+                    names.append(lines[0])
+                    affiliations.extend(lines[1:])
+        affiliations.extend(plain(self.inline(value)) for _, _, (value,), _, _ in
+                            calls(self.preamble, {"affiliation", "institute", "address"}))
+        return {
+            "title": self.config.get("title", title),
+            "authors": self.config.get("authors", ", ".join(dict.fromkeys(filter(None, names)))),
+            "affiliation": self.config.get("affiliation", "; ".join(dict.fromkeys(filter(None, affiliations)))),
+        }
+
+    def number(self, blocks):
+        numbering = self.config.get("numbering", "auto").lower()
+        if numbering not in {"auto", "arabic", "roman", "ieee"}:
+            raise ValueError(f"Unknown numbering style: {numbering}")
+        ieee = numbering == "ieee" or (numbering == "auto" and
+                                      "ieee" in first_call(self.preamble, "documentclass").lower())
+        use_roman = ieee or numbering == "roman"
+        if numbering == "auto" and re.search(r"\\(?:Roman|roman)\s*\{section\}", self.preamble):
+            use_roman = True
+        counters = [0, 0, 0]
+        floats, ids = Counter(), Counter()
+        appendix = False
+        for block in blocks:
+            kind = block.kind
+            if kind == "appendix":
+                appendix = True
+                counters[:] = [0, 0, 0]
+                continue
+            if kind in HEADING:
+                level = HEADING[kind]
+                if not block.options[0]:
+                    counters[level] += 1
+                    counters[level + 1:] = [0] * (2 - level)
+                    root = chr(64 + counters[0]) if appendix and 0 < counters[0] < 27 else (
+                        roman(counters[0]) if use_roman and counters[0] else str(counters[0]))
+                    if ieee and level:
+                        block.number = chr(64 + counters[1]) if level == 1 and 0 < counters[1] < 27 else str(counters[level])
+                    else:
+                        block.number = ".".join([root] + list(map(str, counters[1:level + 1])))
+                base = {"section": "sec", "subsection": "subsec", "subsubsection": "subsubsec"}[kind]
+                block.id = f"{base}-{block.number or slugify(block.raw) or 'untitled'}"
+            elif kind in FLOAT_ENVS:
+                floats[kind] += 1
+                value = floats[kind]
+                block.number = roman(value) if ieee and kind == "table" else str(value)
+                block.id = f"{kind}-{block.number}"
+            elif kind == "equation":
+                starred, env = block.options
+                rows = top_split(block.raw, r"\\") if env in {"align", "gather", "eqnarray"} else [block.raw]
+                numbers = []
+                for row in filter(str.strip, rows):
+                    tag = first_call(row, "tag")
+                    if not starred and not re.search(r"\\(?:notag|nonumber)\b", row) and not tag:
+                        floats[kind] += 1
+                        tag = str(floats[kind])
+                    if tag:
+                        numbers.append(tag)
+                    for _, _, (label,), _, _ in calls(row, {"label"}):
+                        self.labels[label] = (tag, "", kind)
+                block.number = numbers[0] if numbers else ""
+                block.options = (*block.options, numbers)
+                safe_number = re.sub(r"[^\w.:-]", "-", block.number, flags=re.ASCII)
+                block.id = "eq-" + (safe_number or "star")
+            else:
+                block.id = {"itemize": "list", "paragraph": "p", "prose": "p"}.get(kind, kind)
+            base = block.id
+            ids[base] += 1
+            if ids[base] > 1:
+                block.id = f"{base}-{ids[base]}"
+            label_values = block.labels
+            if kind in FLOAT_ENVS | {"equation"}:
+                label_values = tuple(args[0] for _, _, args, _, _ in calls(block.raw, {"label"}))
+            block.anchor = block.id
+            for label in label_values:
+                previous = self.labels.get(label, (block.number, "", kind))
+                self.labels[label] = (previous[0], block.anchor, kind)
+            if label_values and label_values[0] in self.aux and kind in HEADING.keys() | FLOAT_ENVS | {"equation"}:
+                candidate = self.aux[label_values[0]][0]
+                if re.fullmatch(r"[\w .-]+", candidate, re.ASCII):
+                    block.number = candidate
+                    if kind == "equation":
+                        block.options[2][:1] = [candidate]
+
+    def figure_asset(self, name, options):
+        name = name.strip()
+        alternate = self.config.get("figure_map", {}).get(name)
+        target = Path(os.path.expandvars(alternate or name))
+        candidates = [base / target for base in self.graphic_dirs]
+        path = next((candidate for base in candidates
+                     for candidate in [base, *(Path(str(base) + ext) for ext in GRAPHIC_EXTENSIONS
+                                               if base.suffix.lower() not in GRAPHIC_EXTENSIONS)]
+                     if candidate.is_file()), None)
+        if path is None:
+            self.warnings.append(f"Missing figure: {name}")
+            return None
+        path = path.resolve()
+        trim = re.search(r"\btrim\s*=\s*(?:\{([^}]+)\}|([^,]+))", options)
+        clip = (trim[1] or trim[2]).strip() if trim and re.search(r"(?:^|,)\s*clip(?:\s*=\s*true)?\s*(?:,|$)", options) else ""
+        cache_key = (path, clip)
+        if cache_key in self.figures:
+            return self.figures[cache_key]
+        ext = path.suffix.lower()
+        stem = re.sub(r"[^\w.-]", "-", path.stem, flags=re.ASCII).strip(".") or "figure"
+        output_ext = ".png" if ext == ".pdf" else ext
+        if ext not in GRAPHIC_EXTENSIONS:
+            self.warnings.append(f"Unsupported figure format: {name}")
+            return None
+        filename = stem + output_ext
+        if filename in self.used_filenames:
+            code = hashlib.sha256((str(path) + clip).encode()).hexdigest()[:10]
+            filename = f"{stem}-{code}{output_ext}"
+        self.used_filenames.add(filename)
+        self.figures_dir.mkdir(parents=True, exist_ok=True)
+        destination = self.figures_dir / filename
+        if ext == ".pdf":
+            try:
+                import pymupdf
+            except ImportError as error:
+                raise ValueError("Install PyMuPDF to render PDF figures") from error
+            with pymupdf.open(path) as doc:
+                page = doc[0]
+                box = pymupdf.Rect(page.rect)
+                if clip:
+                    try:
+                        left, bottom, right, top = map(length_in_points, clip.split())
+                        box = pymupdf.Rect(box.x0 + left, box.y0 + top, box.x1 - right, box.y1 - bottom) & page.rect
+                        if box.is_empty:
+                            raise ValueError
+                    except ValueError:
+                        self.warnings.append(f"Invalid PDF trim for {name}; rendered the full page")
+                        box = page.rect
+                pixmap = page.get_pixmap(dpi=200, clip=box, alpha=False)
+                pixmap.save(destination)
+                dimensions = pixmap.width, pixmap.height
+        else:
+            if path != destination.resolve():
+                shutil.copyfile(path, destination)
+            dimensions = image_size(path)
+        asset = {"src": f"figures/{filename}"}
+        if dimensions:
+            asset.update(zip(("width", "height"), dimensions))
+        self.figures[cache_key] = asset
+        return asset
+
+    def table(self, raw):
+        match = re.search(r"\\begin\s*\{(tabularx|tabular\*?)\}", raw)
+        if not match:
+            return ""
+        name = match[1]
+        _, specs, start = arguments(raw, match.end(), 1 if name == "tabular" else 2)
+        if not specs:
+            return ""
+        inner, _ = environment(raw, name, start)
+        inner = re.sub(r"\\(?:toprule|bottomrule|midrule|hline|addlinespace)\b(?:\[[^]]*\])?", "", inner)
+        inner = re.sub(r"\\(?:cmidrule|cline)\b(?:\[[^]]*\])?(?:\([^)]*\))?\s*\{[^}]*\}", "", inner)
+        inner = re.sub(r"\\specialrule\b(?:\s*\{[^}]*\}){3}", "", inner)
+        rows, occupied = [], {}
+        for source in top_split(inner, r"\\"):
+            if not source.strip():
+                continue
+            cells, column = [], 0
+            for value in top_split(source, "&"):
+                value = re.sub(r"\\rule\b(?:\[[^]]*\])?(?:\s*\{[^}]*\}){2}", "", value).strip()
+                if occupied.get(column, 0) > len(rows):
+                    column += 1
+                    if not value:
+                        continue
+                    while occupied.get(column, 0) > len(rows):
+                        column += 1
+                spans = {}
+                while size := re.match(r"\\(multicolumn|multirow)\b", value.strip()):
+                    value = value.strip()
+                    _, args, end = arguments(value, size.end(), 3)
+                    if len(args) != 3:
+                        break
+                    n = args[0].strip()
+                    if re.fullmatch(r"[0-9]{1,3}", n) and 0 < int(n) <= 100:
+                        spans["colspan" if size[1] == "multicolumn" else "rowspan"] = int(n)
+                    value = args[2] + value[end:]
+                width, height = spans.get("colspan", 1), spans.get("rowspan", 1)
+                if height > 1:
+                    occupied.update({i: len(rows) + height for i in range(column, column + width)})
+                column += width
+                attributes = "".join(f' {key}="{n}"' for key, n in spans.items())
+                tag = "th" if not rows else "td"
+                cells.append(f"<{tag}{attributes}>{self.inline(value)}</{tag}>")
+            if cells:
+                rows.append("<tr>" + "".join(cells) + "</tr>")
+        return "<table><tbody>" + "".join(rows) + "</tbody></table>"
+
+    def parse(self):
+        events = list(block_events(self.body))
+        self.number(events)
+        metadata = self.metadata()
+        output, section, subsection, pending = [], "", "", ""
+        paragraph_number = Counter()
+
+        def append_prose(cooked):
+            prefix = subsection or section or "front"
+            paragraph_number[prefix] += 1
+            output.append({"type": "paragraph", "id": f"p-{prefix}-{paragraph_number[prefix]}",
+                           "section": section, "subsection": subsection, "html": cooked})
+
+        def prose(source):
+            nonlocal pending
+            for part in split_paragraphs(source):
+                cooked = self.inline(part)
+                if not plain(cooked).strip():
+                    continue
+                append_prose((pending + " " + cooked).strip())
+                pending = ""
+
+        for block in events:
+            kind, raw = block.kind, block.raw
+            if kind == "prose":
+                raw = re.sub(r"\\(?:bibliography|bibliographystyle|addbibresource|markboth|thispagestyle)"
+                             r"(?:\s*\{[^{}]*\}){1,2}|\\(?:begingroup|endgroup|printbibliography)\b", "", raw)
+                prose(raw)
+                continue
+            if pending:
+                append_prose(pending)
+                pending = ""
+            if kind in {"thebibliography", "appendix"}:
+                continue
+            if kind == "paragraph":
+                pending = "<strong>" + self.inline(raw) + "</strong>"
+                continue
+            if kind in HEADING:
+                title = self.inline(raw)
+                if kind == "section":
+                    section, subsection = block.id, ""
+                else:
+                    subsection = block.id
+                fields = {"number": block.number, "title": title, "plain_title": plain(title), "anchor": block.anchor}
+            elif kind in {"abstract", "keywords", "ack", "acknowledgments"}:
+                if kind in {"ack", "acknowledgments"}:
+                    pending = "<strong>Acknowledgments</strong>"
+                    prose(raw)
+                    continue
+                fields = {"html": self.inline(raw)}
+            elif kind == "equation":
+                cooked = re.sub(r"\\(?:label|tag)\*?\s*\{[^{}]*\}|\\(?:notag|nonumber)\b", "", raw)
+                latex = self.math(cooked)
+                env = block.options[1]
+                if env in {"align", "gather", "eqnarray", "multline"}:
+                    if latex.endswith(r"\\"):
+                        latex = latex[:-2].rstrip()
+                    layout = "gathered" if env == "gather" else "aligned"
+                    latex = r"\begin{" + layout + "}" + latex + r"\end{" + layout + "}"
+                fields = {"number": block.number, "latex": latex, "anchor": block.anchor}
+                if len(block.options[2]) > 1:
+                    fields["numbers"] = block.options[2]
+            elif kind == "itemize":
+                markers = list(calls(raw, {"item"}, 0))
+                items = [self.inline(raw[end:markers[i + 1][3] if i + 1 < len(markers) else len(raw)])
+                         for i, (_, _, _, _, end) in enumerate(markers)]
+                fields = {"items": items, "ordered": block.options[0]}
+            elif kind in FLOAT_ENVS:
+                fields = {"number": block.number, "anchor": block.anchor,
+                          "caption": self.inline(first_call(raw, "caption"))}
+                if kind == "figure":
+                    images = [asset for _, options, (name,), _, _ in calls(raw, {"includegraphics"})
+                              if (asset := self.figure_asset(name, options[0] if options else ""))]
+                    if not images:
+                        continue
+                    fields.update(images[0])
+                    if len(images) > 1:
+                        fields["images"] = images
+                else:
+                    fields["html"] = self.table(raw)
+                    note = re.search(r"\\begin\s*\{tablenotes\}(.*?)\\end\s*\{tablenotes\}", raw, re.S)
+                    if note:
+                        fields["note"] = self.inline(re.sub(r"\\item\b", " ", note[1]))
+            output.append({"id": block.id, "type": kind, "section": section, "subsection": subsection, **fields})
+        if pending:
+            append_prose(pending)
+        for reference in self.references.values():
+            reference["text"] = plain(self.inline(reference["text"]))
+        return {
+            **metadata, "slug": self.config.get("slug") or slugify(metadata["title"]) or "paper",
+            "defaultLang": self.config.get("defaultLang", self.config.get("default_lang", "en")),
+            "blocks": output, "footnotes": self.footnotes, "references": list(self.references.values()),
+        }
+
+
+def length_in_points(value):
+    match = re.fullmatch(r"(-?[\d.]+)(bp|pt|cm|mm|in)?", value)
+    if not match:
+        raise ValueError(value)
+    return float(match[1]) * {None: 1, "bp": 1, "pt": 72 / 72.27, "cm": 72 / 2.54,
+                              "mm": 72 / 25.4, "in": 72}[match[2]]
+
+
+def image_size(path):
+    with path.open("rb") as file:
+        header = file.read(32)
+        if header.startswith(b"\x89PNG\r\n\x1a\n") and len(header) >= 24:
+            return struct.unpack(">II", header[16:24])
+        if header[:2] == b"\xff\xd8":
+            file.seek(2)
+            while marker := file.read(2):
+                if len(marker) != 2 or marker[0] != 255 or marker[1] in (217, 218):
+                    break
+                if marker[1] == 255:
+                    file.seek(-1, 1)
+                    continue
+                size = int.from_bytes(file.read(2), "big")
+                if size < 2:
+                    break
+                if marker[1] in {192, 193, 194, 195, 197, 198, 199, 201, 202, 203, 205, 206, 207}:
+                    fields = file.read(5)
+                    if len(fields) == 5:
+                        height, width = struct.unpack(">HH", fields[1:])
+                        return width, height
+                    break
+                file.seek(size - 2, 1)
+        if header[:4] == b"RIFF" and header[8:12] == b"WEBP":
+            if header[12:16] == b"VP8X" and len(header) >= 30:
+                return tuple(int.from_bytes(header[pos:pos + 3], "little") + 1 for pos in (24, 27))
+            if header[12:16] == b"VP8L" and header[20:21] == b"\x2f" and len(header) >= 25:
+                bits = int.from_bytes(header[21:25], "little")
+                return (bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1
+            if header[12:16] == b"VP8 " and header[23:26] == b"\x9d\x01\x2a" and len(header) >= 30:
+                return tuple(number & 0x3fff for number in struct.unpack("<HH", header[26:30]))
+    if path.suffix.lower() == ".svg":
+        source = path.read_text(encoding="utf-8-sig")
+        tag = re.search(r"<svg\b[^>]*>", source, re.S)
+        if tag:
+            dimensions = [re.search(rf'\b{key}=["\']([\d.]+)(?:px)?["\']', tag[0]) for key in ("width", "height")]
+            if all(dimensions):
+                return tuple(max(1, round(float(m[1]))) for m in dimensions)
+            box = re.search(r'\bviewBox=["\']([^"\']+)["\']', tag[0])
+            if box:
+                values = re.split(r"[\s,]+", box[1].strip())
+                if len(values) == 4:
+                    return tuple(max(1, round(float(v))) for v in values[2:])
+    return None
+
+
+def config_path(value, base):
+    return (base / os.path.expandvars(os.path.expanduser(str(value)))).resolve() if value else None
+
+
+def load_config(path=None, **overrides):
+    path = Path(path or "paper.config.json").resolve()
+    if path.is_file():
+        config = json.loads(path.read_text(encoding="utf-8"))
+    elif path.name == "paper.config.json":
+        config = {}
+    else:
+        raise FileNotFoundError(path)
+    for key, variable in {
+        "tex": "FINELEAF_TEX", "bbl": "FINELEAF_BBL", "aux": "FINELEAF_AUX", "pdf": "FINELEAF_PDF",
+        "out": "FINELEAF_PAPER_OUT", "figures_dir": "FINELEAF_FIGURES_DIR", "pdf_map": "FINELEAF_PDF_MAP",
+    }.items():
+        if value := os.environ.get(variable):
+            config[key] = value
+    config.update({key: value for key, value in overrides.items() if value is not None})
+    for key in ("tex", "bbl", "aux", "pdf", "out", "figures_dir", "pdf_map"):
+        config[key] = config_path(config.get(key), path.parent)
+    bib = config.get("bib")
+    config["bib"] = [config_path(item, path.parent) for item in (bib if isinstance(bib, list) else [bib]) if item]
+    config["out"] = config["out"] or path.parent / "public/paper_data.json"
+    config["figures_dir"] = config["figures_dir"] or config["out"].parent / "figures"
+    config["pdf_map"] = config["pdf_map"] or config["out"].with_name("pdf_map.json")
+    figure_map = config.get("figure_map", {})
+    base = path.parent
+    if isinstance(figure_map, (str, Path)):
+        figure_map_path = config_path(figure_map, base)
+        figure_map = json.loads(figure_map_path.read_text(encoding="utf-8"))
+        base = figure_map_path.parent
+    config["figure_map"] = {key: str(config_path(value, base)) for key, value in figure_map.items()}
+    return config
+
+
+def write_json(path, data, private=False):
+    import tempfile
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as file:
+            temp = Path(file.name)
+            json.dump(data, file, ensure_ascii=False, indent=2)
+            file.write("\n")
+        if not private:
+            temp.chmod(0o644)
+        temp.replace(path)
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
+
+
+def build(config):
+    tex = config.get("tex")
+    if not tex:
+        raise ValueError("Set tex in paper.config.json or supply --tex")
+    source = read_source(tex)
+    bbl = config["bbl"] or (tex.with_suffix(".bbl") if tex.with_suffix(".bbl").is_file() else None)
+    aux = config["aux"] or (tex.with_suffix(".aux") if tex.with_suffix(".aux").is_file() else None)
+    bib = config["bib"]
+    if not bib:
+        names = [name.strip() for _, _, (names,), _, _ in calls(source, {"bibliography", "addbibresource"})
+                 for name in names.split(",") if name.strip()]
+        bib = [path for name in names if
+               (path := tex.parent / (name if name.endswith(".bib") else name + ".bib")).is_file()]
+    parser = Parser(config, tex, source, config["figures_dir"], bib, bbl, aux)
+    paper = parser.parse()
+    write_json(config["out"], paper)
+    return paper, parser.warnings
+
+
+def add_build_flags(parser, config_default=None):
+    parser.add_argument("--config", type=Path, default=config_default)
+    for name in ("tex", "bbl", "aux", "out", "figures-dir", "figure-map"):
+        parser.add_argument("--" + name, type=lambda value: Path(value).expanduser().resolve())
+    parser.add_argument("--bib", action="append", type=lambda value: Path(value).expanduser().resolve())
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    add_build_flags(parser)
+    options = vars(parser.parse_args())
+    config = load_config(options.pop("config"), **options)
+    paper, warnings = build(config)
+    for warning in warnings:
+        print(warning, file=sys.stderr)
+    print(f"{len(paper['blocks'])} blocks, {len(paper['footnotes'])} footnotes, "
+          f"{len(paper['references'])} references written to {config['out']}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError) as error:
+        sys.exit(str(error))

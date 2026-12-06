@@ -1,0 +1,1849 @@
+import { overlayScrollbar } from './scrollbars.mjs';
+import { reviewLayout } from './layout.mjs';
+import { pdfViewer } from './pdf-view.mjs';
+import { domProjection, domRange, locate, selectionAnchor } from './anchors.mjs';
+import { paperNavigation } from './paper-links.mjs';
+import { applyTranslations, bindTranslation, currentLanguage, errorMessage, initializeLanguage, t, toggleLanguage } from './i18n.mjs';
+(() => {
+  'use strict';
+
+  // Reserve each bundled figure's space so lazy loading cannot move a jump target.
+  const STORAGE_KEY = 'fineleaf_auth_v1';
+  const AI_ICON = `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true">
+    <path d="M3 13l2-5 5-5 3 3-5 5-5 2zm0 0 5-5m2-5 1.5-1.5 3 3L13 6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="8" cy="8" r="1" fill="currentColor"/>
+  </svg>`;
+  const demo = window.FINELEAF_DEMO === true;
+  const demoAdapter = demo ? import('./demo-adapter.mjs') : null;
+  let auth = demo ? null : loadAuth();
+  let config;
+  let authTab = 'login';
+  let authErrorCode = '';
+
+  let paperData = null;
+  let paperHash;
+  let comments = [];
+  let onlineUsers = [];
+  let activeCommentId = null;
+  let replyingCommentId = null;
+  let filterStatus = 'all';
+  const resolvedOffsets = new WeakMap();
+  let pendingSelection = null;
+  let editorCtx = null;
+  let pollTimer;
+  let stateVersion;
+  let syncGeneration = 0;
+  let mutationEpoch = 0;
+  const pendingThreads = new Set();
+
+  // Performance caches: pre-rendered KaTeX HTML per paragraph & unsaved reply drafts
+  const baseBlockHtml = new Map();
+  const blockOrderIndex = new Map();
+  const footnotePositions = new Map();
+  const replyDrafts = new Map();
+
+  const $ = (id) => document.getElementById(id);
+  const authGate = $('auth-gate');
+  const appEl = $('app');
+  const authForm = $('auth-form');
+  const authError = $('auth-error');
+  const paperHeader = $('paper-header');
+  const paperBody = $('paper-body');
+  const paperFootnotes = $('paper-footnotes');
+  const paperReferences = $('paper-references');
+  const tocNav = $('toc-nav');
+  const paperStage = $('paper-stage');
+  const viewer = pdfViewer({
+    fetchPdfMap,
+    fetchPdfBytes,
+    isReady: () => Boolean(auth && paperData),
+    getPaperHash: () => paperHash,
+  });
+  const scrollbars = [
+    overlayScrollbar($('pdf-pane'), $('pdf-pages'), 'pdf', viewer.lead),
+    overlayScrollbar(paperStage, $('paper-sheet'), 'text', viewer.lead),
+    overlayScrollbar($('toc-sidebar'), tocNav, 'toc'),
+    overlayScrollbar($('margin-canvas'), null, 'notes'),
+  ];
+  const layout = reviewLayout(p => {
+    viewer.layout(p);
+    navigation.schedulePosition();
+    scrollbars.forEach(schedule => schedule());
+  }, demo ? {toc:true, pdf:true, text:true, notes:true} : undefined);
+  const marginCanvas = $('margin-canvas');
+  const firstPendingButton = $('btn-first-pending');
+  const nextPendingButton = $('btn-next-pending');
+  const selectionBtn = $('selection-btn');
+  const editorOverlay = $('editor-overlay');
+  const editorWindow = $('editor-window');
+  const historyDrawer = $('history-drawer');
+  const lightbox = $('lightbox');
+
+  const navigation = paperNavigation({body: paperBody, footnotes: paperFootnotes, references: paperReferences,
+    onJump: viewer.leadText, popover: $('paper-popover'), highlight: target => highlightJump(null, target),
+    openComment: id => focusComment(id, false)});
+
+  function isMobile() { return window.innerWidth <= 900; }
+
+  function loadAuth() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return null;
+      const obj = JSON.parse(raw);
+      if (obj?.token && obj.username) return obj;
+    } catch {}
+    return null;
+  }
+
+  function saveAuth(obj) {
+    auth = obj;
+    if (demo) return;
+    try {
+      if (obj) localStorage.setItem(STORAGE_KEY, JSON.stringify(obj));
+      else localStorage.removeItem(STORAGE_KEY);
+    } catch {}
+  }
+
+  function toast(key) {
+    const element = $('toast');
+    bindTranslation(element, '', key);
+    element.hidden = false;
+    clearTimeout(toast.timer);
+    toast.timer = setTimeout(() => { element.hidden = true; }, 2200);
+  }
+
+  async function request(url, options = {}, retry = true) {
+    const session = auth;
+    const headers = new Headers(options.headers);
+    if (options.body) headers.set('Content-Type', 'application/json');
+    if (session?.token) headers.set('Authorization', `Bearer ${session.token}`);
+    let response;
+    try {
+      const transport = demo ? (await demoAdapter).demoFetch : fetch;
+      response = await transport(url, {...options, headers, cache:'no-store'});
+    } catch (cause) {
+      throw Object.assign(new Error('Request failed', {cause}), {code:'ERR_NETWORK'});
+    }
+    if (response.ok) return response;
+    const {code, commentId} = await response.json().catch(() => ({}));
+    if (code === 'ERR_UNAUTHORIZED' && session === auth && retry) {
+      if (config?.authMode === 'none') {
+        guestRefresh ??= signIn('guest', {username:session?.username}).finally(() => { guestRefresh = null; });
+        await guestRefresh;
+        return request(url, options, false);
+      }
+      saveAuth(null);
+      showAuthGate(code);
+    }
+    throw Object.assign(new Error(code || 'ERR_INTERNAL'), {code, commentId});
+  }
+
+  let guestRefresh;
+  async function api(url, options) {
+    const response = await request(url, options);
+    const data = await response.json();
+    return url === './api/paper'
+      ? {document:data, hash:response.headers.get('X-Paper-Hash')} : data;
+  }
+
+  async function fetchPdfMap() {
+    return demo ? (await demoAdapter).fetchPdfMap() : api('./api/pdf/map');
+  }
+
+  async function fetchPdfBytes(hash) {
+    if (demo) return (await demoAdapter).fetchPdfBytes(hash);
+    const version = hash ? '?v=' + encodeURIComponent(hash) : '';
+    return (await request('./api/pdf' + version)).arrayBuffer();
+  }
+
+  async function signIn(action, body) {
+    const response = await request('./api/auth/' + action, {method:'POST', body:JSON.stringify(body)}, false);
+    saveAuth(await response.json());
+  }
+
+  function showAuthError(code = '') {
+    authErrorCode = code;
+    authError.hidden = !code;
+    authError.textContent = code ? errorMessage({code}) : '';
+  }
+
+  function showAuthGate(code = '') {
+    viewer.clear();
+    navigation.close();
+    closeEditor();
+    historyDrawer.hidden = true;
+    selectionBtn.hidden = true;
+    syncGeneration++;
+    clearTimeout(pollTimer);
+    appEl.hidden = true;
+    authGate.hidden = false;
+    showAuthError(code);
+  }
+
+  const authFields = ['identifier','email','username','passcode','password','invite-code'];
+  function configureAuth() {
+    const accounts = config.authMode === 'accounts';
+    const registering = accounts && authTab === 'register';
+    const fields = config.authMode === 'passcode' ? ['username','passcode'] :
+      registering ? ['email','username','password', ...(config.inviteRequired ? ['invite-code'] : [])] :
+      ['identifier','password'];
+    $('auth-tabs').hidden = !accounts || !config.allowSignup;
+    for (const button of $('auth-tabs').querySelectorAll('[data-auth-tab]')) {
+      const active = button.dataset.authTab === authTab;
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-pressed', String(active));
+    }
+    for (const key of authFields) {
+      const visible = fields.includes(key);
+      $('field-' + key).hidden = !visible;
+      $('auth-' + key).disabled = !visible;
+      $('auth-' + key).required = visible;
+    }
+    $('auth-password').autocomplete = registering ? 'new-password' : 'current-password';
+    $('auth-password').minLength = registering ? 8 : 0;
+    bindTranslation($('auth-submit'), '', accounts ? authTab : 'enter');
+  }
+
+  $('auth-tabs').addEventListener('click', event => {
+    const tab = event.target.closest('[data-auth-tab]');
+    if (!tab) return;
+    authTab = tab.dataset.authTab;
+    configureAuth();
+    showAuthError();
+  });
+
+  authForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (!config || $('auth-submit').disabled) return;
+    const body = {};
+    for (const key of authFields) {
+      const field = $('auth-' + key);
+      if (!field.disabled) body[key === 'invite-code' ? 'inviteCode' : key] = field.value;
+    }
+    showAuthError();
+    $('auth-submit').disabled = true;
+    try {
+      await signIn(authTab, body);
+      authForm.reset();
+      await enterWorkspace();
+    } catch (error) {
+      showAuthGate(error.code || 'ERR_INTERNAL');
+    } finally {
+      $('auth-submit').disabled = false;
+    }
+  });
+
+  $('btn-logout').addEventListener('click', () => {
+    saveAuth(null);
+    authTab = 'login';
+    configureAuth();
+    showAuthGate();
+  });
+
+  function renderIdentity() {
+    const name = $('user-name-label');
+    name.textContent = auth.username;
+    $('user-avatar').textContent = [...auth.username][0]?.toLocaleUpperCase() || '';
+    const pill = $('user-pill');
+    pill.dataset.role = auth.role;
+    bindTranslation(pill, 'title', auth.role, {});
+    $('btn-edit-name').hidden = config.authMode !== 'none';
+    $('btn-logout').hidden = config.authMode === 'none';
+  }
+
+  const nameDialog = $('name-dialog');
+  $('btn-edit-name').addEventListener('click', () => {
+    const input = $('name-input');
+    input.value = auth.username;
+    nameDialog.showModal();
+    input.select();
+  });
+  $('name-cancel').addEventListener('click', () => nameDialog.close());
+  $('name-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    const button = event.submitter;
+    button.disabled = true;
+    try {
+      await signIn('guest', {username:$('name-input').value});
+      const state = await api('./api/state');
+      renderIdentity();
+      renderPresence(state.onlineUsers);
+      updatePendingButtons();
+      nameDialog.close();
+    } catch (error) {
+      toast(error.code || 'ERR_INTERNAL');
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  function normalizeComment(c) {
+    const status = c.status === 'resolved' ? 'accepted' : (c.status || 'open');
+    return {
+      ...c,
+      status,
+      acceptedSource: c.acceptedSource || (status === 'accepted' ? 'root' : null),
+      replies: (c.replies || []).map((r) => ({ ...r, suggestion: r.suggestion || '' })),
+    };
+  }
+
+  function normalizeComments(list) {
+    return (list || []).map(normalizeComment);
+  }
+
+  function updatePaperMetadata() {
+    const title = paperData?.title || config?.paperTitle || '';
+    document.title = title ? title + ' · Fineleaf' : 'Fineleaf';
+    $('auth-paper-sub').textContent = title;
+    $('auth-paper-sub').title = title;
+    if (demo) bindTranslation($('demo-attribution'), '', 'demoAttribution', {title});
+  }
+
+  async function enterWorkspace() {
+    const [paper, state] = await Promise.all([api('./api/paper'), api('./api/state')]);
+    paperData = paper.document;
+    paperHash = paper.hash;
+    stateVersion = state.version;
+    comments = normalizeComments(state.comments);
+    activeCommentId = null;
+    replyingCommentId = null;
+    replyDrafts.clear();
+    authGate.hidden = true;
+    appEl.hidden = false;
+    renderIdentity();
+    renderPresence(state.onlineUsers);
+    $('sync-error').hidden = true;
+    renderPaper();
+    initializeAnnotations();
+    layout.apply();
+    startPolling();
+  }
+
+  function initializeAnnotations() {
+
+    renderMathOnce(paperBody);
+    renderMathOnce(paperFootnotes);
+    // Cache KaTeX-rendered HTML for every paragraph ONCE — never re-run KaTeX on clicks!
+    baseBlockHtml.clear();
+    $('paper-sheet').querySelectorAll('[data-block-id]').forEach((p) => {
+      baseBlockHtml.set(p.dataset.blockId, {element:p, html:p.innerHTML});
+    });
+    footnotePositions.clear();
+    let section = '';
+    for (const block of paperBody.children) {
+      if (block.matches('.paper-abstract')) section = block.dataset.blockId;
+      if (block.matches('h2,h3,h4')) section = block.querySelector('.sec-num')?.textContent.replace(/\.$/, '') || '';
+      for (const call of block.querySelectorAll('.fn-ref a[data-paper-preview]')) {
+        const id = call.dataset.paperPreview;
+        const range = document.createRange();
+        range.selectNodeContents(call);
+        const offset = selectionAnchor(block, range)?.anchorOffset;
+        if (offset === undefined) continue;
+        blockOrderIndex.set(id, blockOrderIndex.get(block.dataset.blockId));
+        footnotePositions.set(id, {offset, section, callId: call.id});
+        $(id).querySelector('.entry-text').dataset.sub = section;
+      }
+    }
+    reanchorAllAnnotatedBlocks();
+    renderCommentsList();
+    updateCountersAndTOC();
+  }
+
+  function startPolling() {
+    clearTimeout(pollTimer);
+    const generation = ++syncGeneration;
+    pollTimer = setTimeout(() => pollState(generation), 5000);
+  }
+
+  async function pollState(generation) {
+    if (generation !== syncGeneration || !auth) return;
+    try {
+      if (document.visibilityState !== 'visible' || pendingThreads.size) return;
+      viewer.refresh();
+      const epoch = mutationEpoch;
+      const state = await api('./api/state');
+      if (generation !== syncGeneration || epoch !== mutationEpoch) return;
+      if (demo && state.currentUser && state.currentUser !== auth.username) {
+        auth.username = state.currentUser;
+        renderIdentity();
+        updatePendingButtons();
+      }
+      renderPresence(state.onlineUsers);
+      if ((state.paperHash || 'seed') !== paperHash) {
+        const paper = await api('./api/paper');
+        if (generation !== syncGeneration || epoch !== mutationEpoch) return;
+        paperData = paper.document;
+        paperHash = paper.hash;
+        comments = normalizeComments(state.comments);
+        stateVersion = state.version;
+        renderPaper();
+        initializeAnnotations();
+      } else if (state.version > stateVersion || (demo && state.version !== stateVersion)) {
+        reconcileComments(state.comments);
+        stateVersion = state.version;
+      }
+      $('sync-error').hidden = true;
+    } catch {
+      if (generation !== syncGeneration) return;
+      $('sync-error').hidden = false;
+      renderPresence([]);
+    } finally {
+      if (generation === syncGeneration) pollTimer = setTimeout(() => pollState(generation), 5000);
+    }
+  }
+
+  function applyLocalUpdate(updatedComment, newVersion, deletedId = null) {
+    mutationEpoch++;
+    if (newVersion < stateVersion) return;
+    if (newVersion === stateVersion + 1) stateVersion = newVersion;
+    refreshThread(updatedComment && normalizeComment(updatedComment), deletedId);
+  }
+
+  function reconcileComments(list) {
+    const incoming = new Map(normalizeComments(list).map(c => [c.id, c]));
+    for (const previous of [...comments]) {
+      const next = incoming.get(previous.id);
+      if (!next || JSON.stringify(next) !== JSON.stringify(previous)) refreshThread(next, previous.id);
+      incoming.delete(previous.id);
+    }
+    for (const next of incoming.values()) refreshThread(next);
+  }
+
+  function cardFor(id) {
+    return marginCanvas.querySelector(`.comment-card[data-comment-id="${CSS.escape(id)}"]`);
+  }
+
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  const motionTiming = {duration: 180, easing: 'cubic-bezier(.22, 1, .36, 1)'};
+
+  // Read both layouts in batches. State changes and scroll targets use the final layout.
+  function animateCardResize(cards, update) {
+    if (reducedMotion.matches) return update();
+    const rail = marginCanvas.getBoundingClientRect();
+    const before = cards.flatMap(card => {
+      const rect = card.getBoundingClientRect();
+      return rect.bottom > rail.top && rect.top < rail.bottom ? [[card.dataset.commentId, rect.height]] : [];
+    });
+    for (const card of cards) {
+      card.getAnimations().find(animation => animation.id === 'card-height')?.cancel();
+    }
+    update();
+    const sizes = before.map(([id, from]) => {
+      const card = cardFor(id);
+      return {card, from, to: card?.offsetHeight};
+    });
+    for (const {card, from, to} of sizes) {
+      if (!card || !from || !to || from === to) continue;
+      card.animate([{height: from + 'px', overflow: 'clip'}, {height: to + 'px', overflow: 'clip'}],
+        {...motionTiming, id: 'card-height'});
+    }
+  }
+
+  let jumpObserver;
+  function highlightJump(card, anchor) {
+    jumpObserver?.disconnect();
+    if (reducedMotion.matches) return;
+    jumpObserver = new IntersectionObserver((entries, observer) => {
+      for (const {target, isIntersecting} of entries) {
+        if (!isIntersecting) continue;
+        target.animate([{outline: '2px solid rgba(37, 99, 235, .32)', outlineOffset: '1px'},
+          {outline: '2px solid transparent', outlineOffset: '2px'}], {...motionTiming, duration: 240});
+        observer.unobserve(target);
+      }
+    });
+    if (card) jumpObserver.observe(card);
+    if (anchor) jumpObserver.observe(anchor);
+  }
+
+  const anchorFields = ['blockId', 'anchorStatus', 'anchorExact', 'anchorOffset', 'prefix',
+    'suffix', 'anchorStart', 'anchorEnd', 'quote'];
+
+  function refreshThread(next, deletedId) {
+    const id = next?.id ?? deletedId;
+    const index = comments.findIndex(c => c.id === id);
+    const previous = comments[index];
+    if (!next && !previous) return;
+    const moved = !previous || !next || anchorFields.some(key => previous[key] !== next[key]);
+    if (!next) comments.splice(index, 1);
+    else if (previous) comments[index] = next;
+    else comments.push(next);
+    if (moved || previous.status !== next.status ||
+        getActiveAcceptedInfo(previous)?.text !== getActiveAcceptedInfo(next)?.text) {
+      if (previous && previous.blockId !== next?.blockId) reanchorBlock(previous.blockId);
+      if (next) reanchorBlock(next.blockId);
+    } else if (resolvedOffsets.has(previous)) {
+      resolvedOffsets.set(next, resolvedOffsets.get(previous));
+    }
+
+    if (replyingCommentId === id) saveReplyDraft();
+    const oldCard = cardFor(id);
+    if (!next || !matchesStatusFilter(next)) oldCard?.remove();
+    else if (oldCard && !moved) oldCard.replaceWith(buildCommentCard(next));
+    else {
+      oldCard?.remove();
+      marginCanvas.querySelector('.empty-notes')?.remove();
+      const position = commentsInPaperOrder(matchesStatusFilter).indexOf(next);
+      marginCanvas.insertBefore(buildCommentCard(next), marginCanvas.children[position] || null);
+    }
+    if (!next) {
+      replyDrafts.delete(id);
+      if (replyingCommentId === id) replyingCommentId = null;
+      if (activeCommentId === id) setActiveComment(null);
+    }
+    if (!previous || !next || previous.status !== next.status ||
+        previous.subsection !== next.subsection || previous.blockId !== next.blockId) {
+      $('margin-count').textContent = marginCanvas.querySelectorAll('.comment-card').length;
+      updateCountersAndTOC();
+    }
+    if (!marginCanvas.querySelector('.comment-card')) renderCommentsList();
+    updatePendingButtons();
+    if (!historyDrawer.hidden) renderDrawerAccepted();
+  }
+
+  async function saveOptimistically(previous, next, path, method, body, message, onFailure) {
+    if (pendingThreads.has(previous.id)) return;
+    const generation = syncGeneration;
+    pendingThreads.add(previous.id);
+    mutationEpoch++;
+    setActiveComment(previous.id);
+    refreshThread(next);
+    let response, failure;
+    try {
+      response = await api(path, {method, body: JSON.stringify(body)});
+    } catch (err) {
+      failure = err;
+    } finally {
+      pendingThreads.delete(previous.id);
+      mutationEpoch++;
+    }
+    if (generation !== syncGeneration) return;
+    if (failure) {
+      onFailure?.();
+      refreshThread(previous);
+      toast(failure.code || 'ERR_INTERNAL');
+      return;
+    }
+    if (response.version === stateVersion + 1) stateVersion = response.version;
+    refreshThread(normalizeComment(response.comment));
+    toast(message);
+  }
+
+  function publishReply(c, text, suggestion) {
+    if (pendingThreads.has(c.id)) return;
+    const now = new Date().toISOString();
+    const reply = {id: 'pending-' + crypto.randomUUID(), author: {type: 'user', name: auth.username},
+      text, suggestion, createdAt: now, updatedAt: now};
+    replyDrafts.delete(c.id);
+    if (replyingCommentId === c.id) replyingCommentId = null;
+    return saveOptimistically(c, {...c, replies: [...c.replies, reply], updatedAt: now},
+      `./api/comments/${encodeURIComponent(c.id)}/replies`, 'POST', {text, suggestion}, 'replyPosted', () => {
+        replyDrafts.set(c.id, {text, suggestion});
+        if (!replyingCommentId && !editorCtx) replyingCommentId = c.id;
+      });
+  }
+
+  function renderPresence(users = []) {
+    const others = users.filter(name => name && name !== auth?.username);
+    if (others.length === onlineUsers.length && others.every((name, i) => name === onlineUsers[i])) return;
+    onlineUsers = others;
+    const group = $('collaborators');
+    group.replaceChildren(...others.map(name => {
+      const chip = document.createElement('span');
+      chip.className = 'collaborator';
+      chip.title = name;
+      chip.setAttribute('aria-label', name);
+      chip.textContent = Array.from(name)[0].toLocaleUpperCase();
+      return chip;
+    }));
+    group.hidden = !others.length;
+  }
+
+  function escapeHtml(s) {
+    return String(s || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  const inlineMath = new Map();
+  function renderLatexInlineText(text) {
+    let s = escapeHtml(text);
+    s = s.replace(/~?\\cite\{([^}]+)\}/g, (_, keys) => {
+      if (!paperData) return `[${keys}]`;
+      const nums = keys.split(',').map((k) => {
+        const ref = (paperData.references || []).find((r) => r.key === k.trim());
+        return ref ? ref.num : k.trim();
+      });
+      return `[${nums.join(', ')}]`;
+    });
+    s = s.replace(/\\textit\{([^}]+)\}/g, '<em>$1</em>');
+    s = s.replace(/\\textbf\{([^}]+)\}/g, '<strong>$1</strong>');
+    s = s.replace(/--/g, '–');
+    if (!window.katex) return s;
+    return s.replace(/\$([^$]+)\$/g, (_, expr) => {
+      try {
+        if (inlineMath.has(expr)) return inlineMath.get(expr);
+        const unescaped = expr.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+        const html = window.katex.renderToString(unescaped, {throwOnError:false, displayMode:false});
+        if (inlineMath.size >= 512) inlineMath.clear();
+        inlineMath.set(expr, html);
+        return html;
+      } catch {
+        return `$${expr}$`;
+      }
+    });
+  }
+
+  function renderMathOnce(root) {
+    if (!window.katex) return;
+    root.querySelectorAll('.math-inline').forEach((el) => {
+      const tex = el.getAttribute('data-latex');
+      if (!tex || el.dataset.rendered) return;
+      try {
+        el.innerHTML = window.katex.renderToString(tex, { throwOnError: false, displayMode: false });
+        el.dataset.rendered = '1';
+      } catch {}
+    });
+    root.querySelectorAll('.paper-eq-body').forEach((el) => {
+      const tex = el.getAttribute('data-latex');
+      if (!tex || el.dataset.rendered) return;
+      try {
+        el.innerHTML = window.katex.renderToString(tex, { throwOnError: false, displayMode: true });
+        el.dataset.rendered = '1';
+      } catch {}
+    });
+  }
+
+  function renderPaper() {
+    updatePaperMetadata();
+    paperHeader.innerHTML = `
+      <h1 class="paper-title">${escapeHtml(paperData.title)}</h1>
+      <div class="paper-authors">${escapeHtml(paperData.authors)}</div>
+      <div class="paper-affil">${escapeHtml(paperData.affiliation)}</div>
+    `;
+
+    blockOrderIndex.clear();
+    const bodyParts = [];
+    let currentSub = '';
+    paperData.blocks.forEach((b, idx) => {
+      blockOrderIndex.set(b.id, idx);
+      if (b.type === 'abstract') {
+        bodyParts.push(`
+          <div class="paper-abstract" id="${b.id}" data-block-id="${b.id}" data-sub="Abstract">
+            <div class="paper-abstract-label" data-source-text="Abstract" data-i18n="abstract"></div><div class="block-content">${b.html}</div>
+          </div>`);
+      } else if (b.type === 'keywords') {
+        bodyParts.push(`<div class="paper-keywords" data-block-id="${b.id}"><strong data-i18n="keywords" data-source-text="Index Terms—"></strong>${b.html}</div>`);
+      } else if (['section', 'subsection', 'subsubsection'].includes(b.type)) {
+        currentSub = b.number;
+        const level = {section:2, subsection:3, subsubsection:4}[b.type];
+        const number = b.number ? `<span class="sec-num">${b.number}.</span>` : '';
+        bodyParts.push(`<h${level} class="paper-h${level}" id="${b.anchor}" data-block-id="${b.id}">${number}${b.title}</h${level}>`);
+      } else if (b.type === 'paragraph') {
+        bodyParts.push(`<p class="paper-p" data-block-id="${b.id}" data-sub="${currentSub}">${b.html}</p>`);
+      } else if (b.type === 'itemize') {
+        const lis = b.items.map((it) => `<li>${it}</li>`).join('');
+        const tag = b.ordered === true ? 'ol' : 'ul';
+        bodyParts.push(`<${tag} class="paper-list" data-block-id="${b.id}" data-sub="${currentSub}">${lis}</${tag}>`);
+      } else if (b.type === 'equation') {
+        const idAttr = b.anchor ? `id="${b.anchor}"` : '';
+        const numHtml = b.number ? `<span class="paper-eq-num">(${b.number})</span>` : '';
+        bodyParts.push(`
+          <div class="paper-eq" ${idAttr} data-block-id="${b.id}">
+            <div class="paper-eq-body" data-latex="${escapeHtml(b.latex)}">$$${escapeHtml(b.latex)}$$</div>
+            ${numHtml}
+          </div>`);
+      } else if (b.type === 'figure') {
+        const renderImage = image => {
+          const width = image.width ? ` width="${image.width}"` : '';
+          const height = image.height ? ` height="${image.height}"` : '';
+          return `<img src="./${escapeHtml(image.src)}" alt="${escapeHtml(t('figureAlt', {number:b.number}))}"${width}${height} loading="lazy" />`;
+        };
+        const images = b.images?.length ? b.images : [b];
+        const sideBySide = images.every(image => image.width && image.width <= image.height) ||
+          (images.length === 2 && /\bleft\b/i.test(b.caption));
+        const media = images.length > 1
+          ? `<div class="paper-figure-media ${sideBySide ? 'side-by-side' : 'stacked'}">${images.map(renderImage).join('')}</div>`
+          : renderImage(images[0]);
+        bodyParts.push(`
+          <figure class="paper-figure" id="${b.anchor}" data-block-id="${b.id}" data-figure-number="${b.number}">
+            ${media}
+            <figcaption><strong>Fig. ${b.number}.</strong> ${b.caption}</figcaption>
+          </figure>`);
+      } else if (b.type === 'table') {
+        bodyParts.push(`
+          <div class="paper-table-wrap" id="${b.anchor}" data-block-id="${b.id}">
+            <div class="paper-table-cap" id="cap-${b.id}"><strong>TABLE ${b.number}.</strong> ${b.caption}</div>
+            <div class="paper-table-scroll" tabindex="0" role="region" aria-labelledby="cap-${b.id}">${b.html}</div>
+            ${b.note ? `<div class="paper-table-note">${b.note}</div>` : ''}
+          </div>`);
+      }
+    });
+    paperBody.innerHTML = bodyParts.join('\n');
+    applyTranslations(paperBody);
+    paperBody.querySelectorAll('.paper-table-scroll table').forEach(table => {
+      table.setAttribute('aria-labelledby', table.parentElement.getAttribute('aria-labelledby'));
+    });
+
+    paperFootnotes.hidden = !paperData.footnotes?.length;
+    paperFootnotes.replaceChildren();
+    if (!paperFootnotes.hidden) {
+      paperFootnotes.innerHTML = `<h3 data-i18n="footnotes"></h3>` + paperData.footnotes
+        .map((fn) => `<div id="fn-${fn.num}" style="margin-bottom:5px;"><sup>${fn.num}</sup> <span class="entry-text" data-block-id="fn-${fn.num}">${fn.html}</span></div>`)
+        .join('');
+    }
+
+    paperReferences.hidden = !paperData.references?.length;
+    paperReferences.innerHTML = `<h2 data-i18n="references"></h2>` + (paperData.references || [])
+      .map((r) => `<div class="ref-item" id="ref-${escapeHtml(r.key)}"><span class="ref-num">[${r.num}]</span><span><span class="entry-text">${escapeHtml(r.text)}</span></span></div>`)
+      .join('');
+    tocNav.replaceChildren();
+    navigation.prepare();
+    applyTranslations(paperFootnotes);
+    applyTranslations(paperReferences);
+    viewer.schedule();
+  }
+
+  // Event delegation on paperBody for clicking any highlight/accepted/deleted span!
+  paperBody.addEventListener('click', (e) => {
+    if (e.defaultPrevented || !getSelection().isCollapsed) return;
+    if (e.target.matches('.paper-figure img')) {
+      $('lightbox-img').src = e.target.src;
+      $('lightbox-cap').textContent = e.target.closest('figure').querySelector('figcaption')?.textContent || '';
+      lightbox.hidden = false;
+      return;
+    }
+    const hit = e.target.closest('[data-comment-id]');
+    if (!hit) return;
+    e.stopPropagation();
+    focusComment(hit.dataset.commentId, false);
+  });
+
+  function getActiveAcceptedInfo(c) {
+    if (c.status !== 'accepted') return null;
+    if (c.acceptedSource && c.acceptedSource !== 'root') {
+      const rep = (c.replies || []).find((r) => r.id === c.acceptedSource);
+      if (rep && rep.suggestion) {
+        return { text: rep.suggestion, sourceName: rep.author?.name || t('reply'), isDelete: false };
+      }
+    }
+    const text = (c.suggestion || '').trim();
+    return {
+      text,
+      sourceName: c.author?.name || t('originalSuggestion'),
+      isDelete: text === '' && c.author?.type === 'ai',
+    };
+  }
+
+  // Use the same source range for highlights and replacements.
+  function highlightRangeExact(blockEl, range, commentId, isActive) {
+    const textNodes = [];
+    const walker = document.createTreeWalker(blockEl, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        if (!node.nodeValue) return NodeFilter.FILTER_REJECT;
+        if (node.parentElement && node.parentElement.closest('.katex, [data-comment-id]')) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        try {
+          return range.intersectsNode(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+        } catch {
+          return NodeFilter.FILTER_REJECT;
+        }
+      },
+    });
+    let tn;
+    while ((tn = walker.nextNode())) textNodes.push(tn);
+
+    // Also mark atomic inline math/cite spans strictly inside the range so underline is 100% continuous!
+    blockEl.querySelectorAll('.math-inline, .paper-eq-body').forEach((el) => {
+      if (el.closest('[data-comment-id]')) return;
+      try {
+        if (range.intersectsNode(el)) {
+          el.classList.add('ann-inline-marked');
+          if (isActive) el.classList.add('is-active');
+          el.dataset.commentId = commentId;
+        }
+      } catch {}
+    });
+
+    // Wrap each intersecting text node slice cleanly
+    const slices = textNodes.map(node => [node,
+      node === range.startContainer ? range.startOffset : 0,
+      node === range.endContainer ? range.endOffset : node.length]);
+    for (const [node, sOff, eOff] of slices) {
+      if (eOff <= sOff) continue;
+      const subRange = document.createRange();
+      subRange.setStart(node, sOff);
+      subRange.setEnd(node, eOff);
+      const mark = document.createElement('mark');
+      mark.className = `ann-mark ${isActive ? 'is-active' : ''}`;
+      mark.dataset.commentId = commentId;
+      try {
+        subRange.surroundContents(mark);
+      } catch {}
+    }
+  }
+
+  function applyAnchorToBlock(blockEl, comment, range, source) {
+    if (comment.status === 'dismissed') return;
+    if (!range) return;
+    const isActive = comment.id === activeCommentId;
+
+    const accepted = getActiveAcceptedInfo(comment);
+    if (accepted) {
+      if (accepted.isDelete) {
+        const del = document.createElement('del');
+        del.className = `ann-deleted ${isActive ? 'is-active' : ''}`;
+        del.dataset.commentId = comment.id;
+        try {
+          del.appendChild(range.extractContents());
+          range.insertNode(del);
+        } catch {}
+        return;
+      }
+      if (accepted.text) {
+        const span = document.createElement('span');
+        span.className = `ann-accepted ${isActive ? 'is-active' : ''}`;
+        span.dataset.commentId = comment.id;
+        span.innerHTML = renderLatexInlineText(accepted.text.replace(/\n+/g, ' '));
+        try {
+          span.dataset.sourceText = source;
+          const calls = [...blockEl.querySelectorAll('.fn-ref')].filter(call => range.intersectsNode(call));
+          range.deleteContents();
+          range.insertNode(span);
+          for (const call of calls) {
+            if (!blockEl.contains(call)) span.append(call);
+          }
+        } catch {}
+        return;
+      }
+    }
+
+    highlightRangeExact(blockEl, range, comment.id, isActive);
+  }
+
+  // Re-anchor ONLY a single paragraph block (instant, uses cached KaTeX HTML!)
+  function reanchorBlock(blockId) {
+    const base = baseBlockHtml.get(blockId);
+    if (!base) return;
+    const blockEl = base.element;
+    blockEl.innerHTML = base.html;
+    const p = domProjection(blockEl);
+    const block = {id:blockId, text:p.text};
+    const spans = comments.filter(c => c.blockId === blockId && c.anchorStatus !== 'orphaned')
+      .map(c => {
+        const match = locate([block], c, true);
+        if (match) resolvedOffsets.set(c, match.start);
+        return {c, match};
+      }).filter(({c, match}) => match && c.status !== 'dismissed' &&
+        (!paperFootnotes.contains(blockEl) || matchesStatusFilter(c)))
+      .sort((a,b) => b.match.start - a.match.start);
+    // Right-to-left edits preserve each earlier boundary, including offsets in the same text node.
+    for (const {c,match} of spans) {
+      const range = domRange(p, match.start, match.end);
+      applyAnchorToBlock(blockEl, c, range, p.text.slice(match.start,match.end));
+    }
+    if (paperFootnotes.contains(blockEl)) navigation.refreshFootnote(blockId);
+    updateFootnoteIndicators();
+  }
+
+  function updateFootnoteIndicators() {
+    for (const [id, {callId}] of footnotePositions) {
+      const call = $(callId);
+      if (!call) continue;
+      const visible = comments.filter(c => c.blockId === id && c.status !== 'dismissed' &&
+        c.anchorStatus !== 'orphaned' && matchesStatusFilter(c));
+      if (!visible.length) delete call.dataset.annotationState;
+      else call.dataset.annotationState = visible.some(c => c.id === activeCommentId) ? 'active'
+        : visible.some(c => c.status === 'open') ? 'open' : 'accepted';
+    }
+  }
+
+  function reanchorAllAnnotatedBlocks() {
+    const blockIds = new Set(comments.map((c) => c.blockId).filter(Boolean));
+    for (const bid of blockIds) reanchorBlock(bid);
+  }
+
+  function updateCountersAndTOC() {
+    const openCnt = comments.filter((c) => c.status === 'open').length;
+    const accCnt = comments.filter((c) => c.status === 'accepted').length;
+    const disCnt = comments.filter((c) => c.status === 'dismissed').length;
+    $('cnt-all').textContent = comments.length;
+    $('cnt-open').textContent = openCnt;
+    $('cnt-accepted').textContent = accCnt;
+    $('cnt-dismissed').textContent = disCnt;
+    $('mobile-fab-count').textContent = comments.length;
+
+    if (!tocNav.childElementCount) buildTOC();
+    const abstract = paperData.blocks.find(b => b.type === 'abstract');
+    const counts = new Map();
+    for (const c of comments) {
+      if (!matchesStatusFilter(c)) continue;
+      const key = footnotePositions.get(c.blockId)?.section ?? (abstract && c.blockId === abstract.id ? abstract.id : c.subsection);
+      counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    for (const badge of tocNav.querySelectorAll('[data-section]')) {
+      const key = badge.dataset.section;
+      const count = counts.get(key) || 0;
+      const label = count ? String(count) : '';
+      if (badge.textContent !== label) badge.textContent = label;
+    }
+  }
+
+  function buildTOC() {
+    const abstract = paperData.blocks.find(b => b.type === 'abstract');
+    const headings = paperData.blocks.filter(b => ['section','subsection','subsubsection'].includes(b.type));
+    if (abstract) headings.unshift(abstract);
+
+    tocNav.innerHTML = headings.map(b => {
+      const isAbstract = b === abstract;
+      const label = isAbstract ? t('abstract') : [b.number && b.number + '.', b.plain_title].filter(Boolean).join(' ');
+      const depth = {subsection: 'toc-sub', subsubsection: 'toc-subsub'}[b.type] || '';
+      return `
+        <a class="toc-item ${depth}" href="#${isAbstract ? b.id : b.anchor}">
+          <span ${isAbstract ? 'data-i18n="abstract"' : ''}>${escapeHtml(label)}</span>
+          <span class="toc-badge" data-section="${escapeHtml(isAbstract ? b.id : b.number)}"></span>
+        </a>`;
+    }).join('');
+    tocNav.querySelectorAll('a').forEach((a) => {
+      a.addEventListener('click', e => {
+        const target = $(a.hash.slice(1));
+        if (paperStage.hidden && target) {
+          if (viewer.jump(target.dataset.blockId)) e.preventDefault();
+          else layout.set('text', true);
+        }
+        if (isMobile()) layout.set('toc', false);
+      });
+    });
+  }
+
+  function matchesStatusFilter(comment) {
+    return filterStatus === 'all' || comment.status === filterStatus;
+  }
+
+  function commentsInPaperOrder(include = () => true) {
+    const offset = c => resolvedOffsets.get(c) ?? c.anchorOffset ?? Infinity;
+    const position = c => footnotePositions.get(c.blockId)?.offset ?? offset(c);
+    return comments.filter(include).sort((a, b) =>
+      (blockOrderIndex.get(a.blockId) ?? Infinity) - (blockOrderIndex.get(b.blockId) ?? Infinity)
+      || position(a) - position(b) || offset(a) - offset(b));
+  }
+
+  function saveReplyDraft() {
+    if (replyingCommentId) {
+      const form = marginCanvas.querySelector(`form[data-reply-form="${CSS.escape(replyingCommentId)}"]`);
+      if (form) {
+        replyDrafts.set(replyingCommentId, {
+          text: form.querySelector('textarea[name="text"]')?.value || '',
+          suggestion: form.querySelector('textarea[name="suggestion"]')?.value || '',
+        });
+      }
+    }
+  }
+
+  function renderCommentsList() {
+    saveReplyDraft();
+    const visible = commentsInPaperOrder(matchesStatusFilter);
+    $('margin-count').textContent = `${visible.length}`;
+    const prevScroll = marginCanvas.scrollTop;
+    const frag = document.createDocumentFragment();
+    for (const c of visible) {
+      frag.appendChild(buildCommentCard(c));
+    }
+    marginCanvas.innerHTML = '';
+    marginCanvas.appendChild(frag);
+    if (!visible.length) {
+      const empty = document.createElement('p');
+      empty.className = 'empty-notes';
+      bindTranslation(empty, '', 'noNotes');
+      marginCanvas.appendChild(empty);
+    }
+    marginCanvas.scrollTop = prevScroll;
+    updatePendingButtons();
+  }
+
+  const timeFormatters = new Map();
+
+  function formatTime(iso) {
+    if (!iso) return '';
+    try {
+      const language = currentLanguage();
+      if (!timeFormatters.has(language)) timeFormatters.set(language, new Intl.DateTimeFormat(language, {month:'short', day:'numeric', hour:'2-digit', minute:'2-digit'}));
+      return timeFormatters.get(language).format(new Date(iso));
+    } catch {
+      return '';
+    }
+  }
+
+  function buildAuthorHtml(author) {
+    if (author && author.type === 'ai') {
+      return `<span class="cc-author cc-author-ai">${AI_ICON}<span>${escapeHtml(author.name || t('aiReviewer'))}</span></span>`;
+    }
+    const name = (author && author.name) || t('anonymous');
+    return `<span class="cc-author cc-author-user"><span class="cc-avatar">${escapeHtml(name.slice(0, 1).toUpperCase())}</span><span>${escapeHtml(name)}</span></span>`;
+  }
+
+  function statusBadge(status) {
+    return status === 'accepted' || status === 'dismissed'
+      ? `<span class="pill pill-${status}">${t(status)}</span>`
+      : '';
+  }
+
+  function isPendingForUser(comment) {
+    const latestPost = comment.replies.at(-1) ?? comment;
+    return comment.status === 'open' &&
+      (latestPost.author?.type !== 'user' || latestPost.author.name !== auth.username);
+  }
+
+  function updatePendingButtons() {
+    const disabled = !auth || !comments.some(isPendingForUser);
+    for (const button of [firstPendingButton, nextPendingButton]) {
+      button.disabled = disabled;
+      bindTranslation(button, 'title', disabled ? 'noPending' : '');
+    }
+  }
+
+  function jumpToPending(afterCommentId) {
+    const ordered = commentsInPaperOrder();
+    const index = ordered.findIndex(comment => comment.id === afterCommentId);
+    const target = ordered.slice(index + 1).find(isPendingForUser) ?? ordered.find(isPendingForUser);
+    if (!target) return;
+    if (!matchesStatusFilter(target)) setStatusFilter('open');
+    focusComment(target.id, true);
+  }
+
+  firstPendingButton.addEventListener('click', () => jumpToPending(null));
+  nextPendingButton.addEventListener('click', () => jumpToPending(activeCommentId));
+
+  function closeOnBackdrop(backdrop, close, outside = e => e.target === backdrop) {
+    let downOutside = false, upOutside = false;
+    backdrop.addEventListener('mousedown', e => {
+      downOutside = e.button === 0 && outside(e);
+      upOutside = false;
+    }, true);
+    backdrop.addEventListener('mouseup', e => { upOutside = e.button === 0 && outside(e); }, true);
+    backdrop.addEventListener('click', e => {
+      if (downOutside && upOutside && outside(e)) close();
+      downOutside = upOutside = false;
+    });
+  }
+
+  function buildCommentCard(c) {
+    const isAi = c.author && c.author.type === 'ai';
+    const isRootAccepted = c.status === 'accepted' && c.acceptedSource === 'root';
+    const hasRootSuggestion = Boolean((c.suggestion || '').trim());
+    const isAiDelete = isRootAccepted && isAi && !hasRootSuggestion;
+    const isExpanded = c.id === activeCommentId || replyingCommentId === c.id;
+
+    const card = document.createElement('div');
+    card.className = `comment-card ${c.status === 'accepted' ? 'is-accepted' : ''} ${c.status === 'dismissed' ? 'is-dismissed' : ''} ${c.id === activeCommentId ? 'is-active' : ''} ${isExpanded ? '' : 'is-compact'}`;
+    card.dataset.commentId = c.id;
+
+    let sugBlock = '';
+    if (hasRootSuggestion) {
+      sugBlock = `
+        <div class="cc-suggestion ${isRootAccepted ? 'is-active-source' : ''}">
+          <div class="cc-sug-head">
+            <span>${t('suggestion')}</span>
+            <div class="cc-sug-btns">
+              <button type="button" class="mini-btn" data-copy-text="${escapeHtml(c.suggestion)}">${t('copy')}</button>
+              <button type="button" class="mini-btn ${isRootAccepted ? 'is-on' : ''}" data-accept-source="root">
+                ${isRootAccepted ? t('undo') : t('acceptPreview')}
+              </button>
+            </div>
+          </div>
+          <div class="cc-sug-text">${renderLatexInlineText(c.suggestion)}</div>
+        </div>`;
+    } else if (isAiDelete) {
+      sugBlock = `
+        <div class="cc-suggestion is-delete ${isRootAccepted ? 'is-active-source' : ''}">
+          <div class="cc-sug-head">
+            <span>${t('proposedDeletion')}</span>
+            <button type="button" class="mini-btn del-accept ${isRootAccepted ? 'is-on' : ''}" data-accept-source="root">
+              ${isRootAccepted ? t('undo') : t('acceptPreview')}
+            </button>
+          </div>
+        </div>`;
+    }
+
+    const repliesHtml = (c.replies || []).map((r) => {
+      const isRepAi = r.author && r.author.type === 'ai';
+      const isRepAccepted = c.status === 'accepted' && c.acceptedSource === r.id;
+      const repSugHtml = r.suggestion
+        ? `<div class="cc-suggestion ${isRepAccepted ? 'is-active-source' : ''}" style="margin:6px 0 0;">
+             <div class="cc-sug-head">
+               <span>${t('suggestion')}</span>
+               <div class="cc-sug-btns">
+                 <button type="button" class="mini-btn" data-copy-text="${escapeHtml(r.suggestion)}">${t('copy')}</button>
+                 <button type="button" class="mini-btn ${isRepAccepted ? 'is-on' : ''}" data-accept-source="${escapeHtml(r.id)}">
+                   ${isRepAccepted ? t('undo') : t('acceptPreview')}
+                 </button>
+               </div>
+             </div>
+             <div class="cc-sug-text">${renderLatexInlineText(r.suggestion)}</div>
+           </div>`
+        : '';
+      return `
+        <div class="reply-item">
+          <div class="reply-head">
+            ${buildAuthorHtml(r.author)}
+            <span>
+              <span style="color:var(--text-light);font-size:10.5px;">${formatTime(r.updatedAt)}</span>
+              ${!isRepAi ? `<button type="button" class="cc-act-btn" data-reply-edit="${escapeHtml(r.id)}">${t('edit')}</button>
+              <button type="button" class="cc-act-btn danger" data-reply-del="${escapeHtml(r.id)}">${t('delete')}</button>` : ''}
+            </span>
+          </div>
+          ${r.text ? `<div class="reply-text">${renderLatexInlineText(r.text)}</div>` : ''}
+          ${repSugHtml}
+        </div>`;
+    }).join('');
+
+    const isReplying = replyingCommentId === c.id;
+    const draft = replyDrafts.get(c.id) || { text: '', suggestion: '' };
+    const replyBox = isReplying
+      ? `<form class="inline-composer" data-reply-form="${c.id}">
+           <div class="inline-composer-head">
+             <span>${t('reply')}</span>
+             <button type="button" class="cc-act-btn" data-expand-reply="${c.id}">${t('expandReply')}</button>
+           </div>
+           <textarea name="text" rows="2" placeholder="${escapeHtml(t('instructionPlaceholder'))}">${escapeHtml(draft.text)}</textarea>
+           <textarea name="suggestion" class="ed-mono" rows="2" placeholder="${escapeHtml(t('inlineSuggestionPlaceholder'))}">${escapeHtml(draft.suggestion)}</textarea>
+           <div class="inline-composer-foot">
+             <button type="button" class="btn-ghost btn-sm" data-cancel-reply>${t('cancel')}</button>
+             <button type="submit" class="btn-primary btn-sm">${t('send')}</button>
+           </div>
+         </form>`
+      : '';
+
+    const replyCount = (c.replies || []).length;
+
+    card.innerHTML = `
+      <div class="cc-head">
+        ${buildAuthorHtml(c.author)}
+        <div class="cc-tags">
+          ${c.category ? `<span class="pill pill-cat">${escapeHtml(c.category === 'Comment' ? t('commentCategory') : c.category)}</span>` : ''}
+          ${c.anchorStatus === 'orphaned' ? `<span class="pill pill-dismissed">${t('orphaned')}</span>` : ''}
+          ${statusBadge(c.status)}
+        </div>
+      </div>
+      ${c.title ? `<div class="cc-title">${escapeHtml(c.title)}</div>` : ''}
+      ${c.quote ? `<div class="cc-quote">“${escapeHtml(c.quote)}”</div>` : ''}
+      ${c.comment ? `<div class="cc-body">${renderLatexInlineText(c.comment)}</div>` : ''}
+      ${sugBlock}
+      <div class="cc-meta">
+        ${c.subsection ? `${escapeHtml(c.subsection)} · ` : ''}${formatTime(c.updatedAt)}
+        ${replyCount > 0 ? ` · ${t('replyCount', {count:replyCount})}` : ''}
+        ${c.acceptedBy ? ` · ${escapeHtml(t('acceptedBy', {name:c.acceptedBy}))}` : ''}
+      </div>
+      <div class="cc-actions">
+        <button type="button" class="cc-act-btn" data-act-reply>${t('replyButton', {count:replyCount})}</button>
+        ${!isAi ? `<button type="button" class="cc-act-btn" data-act-edit>${t('edit')}</button>` : ''}
+        <button type="button" class="cc-act-btn" data-act-dismiss>${c.status === 'dismissed' ? t('restore') : t('dismiss')}</button>
+        ${!isAi ? `<button type="button" class="cc-act-btn danger" data-act-delete>${t('delete')}</button>` : ''}
+      </div>
+      ${(repliesHtml || replyBox) ? `<div class="cc-replies">
+        ${repliesHtml}
+        ${replyBox || `<div><button type="button" class="cc-act-btn" data-act-reply>${t('reply')}</button></div>`}
+      </div>` : ''}
+    `;
+
+    if (pendingThreads.has(c.id)) {
+      card.setAttribute('aria-busy', 'true');
+      card.querySelectorAll('button:not([data-copy-text]), textarea').forEach(el => { el.disabled = true; });
+    }
+    let press, selectedByDrag = false;
+    card.addEventListener('mousedown', e => {
+      const sel = window.getSelection();
+      press = {x: e.clientX, y: e.clientY, anchor: sel.anchorNode, start: sel.anchorOffset,
+        focus: sel.focusNode, end: sel.focusOffset};
+      selectedByDrag = false;
+    });
+    card.addEventListener('mouseup', e => {
+      if (!press || Math.hypot(e.clientX - press.x, e.clientY - press.y) <= 4) return;
+      const sel = window.getSelection();
+      selectedByDrag = Boolean(sel.toString().trim()) && (sel.anchorNode !== press.anchor ||
+        sel.anchorOffset !== press.start || sel.focusNode !== press.focus || sel.focusOffset !== press.end);
+    });
+    card.addEventListener('click', (e) => {
+      if (selectedByDrag && e.detail) { selectedByDrag = false; return; }
+      if (e.target.closest('button, input, textarea, form')) return;
+      focusComment(c.id, true);
+    });
+
+    card.querySelectorAll('[data-copy-text]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        navigator.clipboard.writeText(btn.dataset.copyText || '').then(() => toast('copied'), () => toast('clipboardFailed'));
+      });
+    });
+
+    card.querySelectorAll('[data-accept-source]').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const src = btn.dataset.acceptSource;
+        const already = c.status === 'accepted' && c.acceptedSource === src;
+        const body = already ? {status: 'open'} : {status: 'accepted', acceptedSource: src};
+        const now = new Date().toISOString();
+        await saveOptimistically(c, {...c, ...body, acceptedSource: already ? null : src,
+          acceptedBy: already ? null : auth.username, acceptedAt: already ? null : now, updatedAt: now},
+          `./api/comments/${encodeURIComponent(c.id)}`, 'PATCH', body, already ? 'previewUndone' : 'previewAccepted');
+      });
+    });
+
+    card.querySelector('[data-act-dismiss]')?.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      setActiveComment(c.id);
+      const next = c.status === 'dismissed' ? 'open' : 'dismissed';
+      try {
+        const res = await api(`./api/comments/${encodeURIComponent(c.id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ status: next }),
+        });
+        applyLocalUpdate(res.comment, res.version);
+        toast(next === 'dismissed' ? 'noteDismissed' : 'noteRestored');
+      } catch (err) {
+        toast(err.code || 'ERR_INTERNAL');
+      }
+    });
+
+    card.querySelector('[data-act-edit]')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openEditor({
+        mode: 'edit_comment',
+        commentId: c.id,
+        quote: c.quote,
+        title: c.title,
+        instruction: c.comment,
+        suggestion: c.suggestion,
+      });
+    });
+
+    card.querySelector('[data-act-delete]')?.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      if (!confirm(t('deleteConfirm'))) return;
+      try {
+        const res = await api(`./api/comments/${encodeURIComponent(c.id)}`, { method: 'DELETE' });
+        applyLocalUpdate(null, res.version, c.id);
+        toast('deleted');
+      } catch (err) {
+        toast(err.code || 'ERR_INTERNAL');
+      }
+    });
+
+    card.querySelectorAll('[data-act-reply]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        saveReplyDraft();
+        const affected = [...new Set([card, cardFor(replyingCommentId), cardFor(activeCommentId)])].filter(Boolean);
+        animateCardResize(affected, () => {
+          setActiveComment(c.id);
+          replyingCommentId = replyingCommentId === c.id ? null : c.id;
+          for (const el of affected) {
+            const item = comments.find(item => item.id === el.dataset.commentId);
+            el.replaceWith(buildCommentCard(item));
+          }
+        });
+        cardFor(c.id)?.querySelector('form textarea')?.focus({preventScroll: true});
+      });
+    });
+    card.querySelector('[data-cancel-reply]')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      replyDrafts.delete(c.id);
+      replyingCommentId = null;
+      animateCardResize([card], () => card.replaceWith(buildCommentCard(c)));
+    });
+    card.querySelector('[data-expand-reply]')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const form = card.querySelector(`form[data-reply-form="${CSS.escape(c.id)}"]`);
+      const textVal = form?.querySelector('textarea[name="text"]')?.value || '';
+      const sugVal = form?.querySelector('textarea[name="suggestion"]')?.value || '';
+      replyingCommentId = null;
+      card.replaceWith(buildCommentCard(c));
+      openEditor({
+        mode: 'new_reply',
+        commentId: c.id,
+        quote: c.quote,
+        instruction: textVal,
+        suggestion: sugVal,
+      });
+    });
+    card.querySelector('form[data-reply-form]')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const text = String(fd.get('text') || '').trim();
+      const suggestion = String(fd.get('suggestion') || '').trim();
+      if (!text && !suggestion) return toast('ERR_EMPTY_COMMENT');
+      await publishReply(c, text, suggestion);
+    });
+
+    card.querySelectorAll('[data-reply-edit]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const rid = btn.dataset.replyEdit;
+        const rep = (c.replies || []).find((r) => r.id === rid);
+        if (!rep) return;
+        openEditor({
+          mode: 'edit_reply',
+          commentId: c.id,
+          replyId: rid,
+          quote: c.quote,
+          instruction: rep.text,
+          suggestion: rep.suggestion || '',
+        });
+      });
+    });
+    card.querySelectorAll('[data-reply-del]').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const rid = btn.dataset.replyDel;
+        try {
+          const res = await api(`./api/comments/${encodeURIComponent(c.id)}/replies/${encodeURIComponent(rid)}`, { method: 'DELETE' });
+          setActiveComment(c.id);
+          applyLocalUpdate(res.comment, res.version);
+          toast('deleted');
+        } catch (err) {
+          toast(err.code || 'ERR_INTERNAL');
+        }
+      });
+    });
+
+    return card;
+  }
+
+  function setActiveComment(commentId) {
+    if (activeCommentId === commentId) return;
+    const previous = activeCommentId;
+    activeCommentId = commentId;
+    for (const id of [previous, commentId]) {
+      if (!id) continue;
+      const active = id === commentId;
+      const card = cardFor(id);
+      card?.classList.toggle('is-active', active);
+      card?.classList.toggle('is-compact', !active && replyingCommentId !== id);
+      const blockId = comments.find(c => c.id === id)?.blockId;
+      const selector = `[data-comment-id="${CSS.escape(id)}"]`;
+      for (const root of [baseBlockHtml.get(blockId)?.element, $('paper-popover')]) {
+        root?.querySelectorAll(selector).forEach(mark => mark.classList.toggle('is-active', active));
+      }
+    }
+    updateFootnoteIndicators();
+  }
+
+  function focusComment(commentId, scrollPaperToText) {
+    if (paperStage.hidden && scrollPaperToText) layout.set('text',true);
+    if ($('margin-pane').hidden) layout.set('notes',true);
+    const card = cardFor(commentId);
+    const previous = cardFor(activeCommentId);
+    const affected = [...new Set([card, previous])].filter(Boolean);
+    animateCardResize(affected, () => {
+      setActiveComment(commentId);
+      scrollToComment(commentId, card, scrollPaperToText);
+    });
+  }
+
+  function scrollToComment(commentId, card, scrollPaperToText) {
+    const behavior = reducedMotion.matches ? 'instant' : 'smooth';
+    const comment = comments.find(c => c.id === commentId);
+    const note = comment?.anchorStatus !== 'orphaned' && footnotePositions.get(comment?.blockId);
+    const call = note && $(note.callId);
+    const anchor = call || paperBody.querySelector(`[data-comment-id="${CSS.escape(commentId)}"]`) ||
+      (comment && comment.anchorStatus !== 'orphaned' && paperBody.querySelector(`[data-block-id="${CSS.escape(comment.blockId)}"]`));
+
+    if (call && scrollPaperToText) navigation.showPinned(call);
+
+    highlightJump(card, anchor);
+    if (isMobile()) {
+      // Scroll paper so the tapped underline sits cleanly in the upper half (above the bottom sheet)
+      if (anchor) {
+        const desiredTop = () => window.innerHeight * 0.2;
+        if (call) navigation.alignAfterScroll(call, desiredTop);
+        const targetY = Math.max(0, paperStage.scrollTop + anchor.getBoundingClientRect().top - desiredTop());
+        paperStage.scrollTo({ top: targetY, behavior });
+      }
+      if (card) {
+        requestAnimationFrame(() => {
+          const top = marginCanvas.scrollTop + card.getBoundingClientRect().top - marginCanvas.getBoundingClientRect().top;
+          marginCanvas.scrollTo({ top: Math.max(0, top - 8), behavior });
+        });
+      }
+      return;
+    }
+
+    let anchorY = anchor?.getBoundingClientRect().top;
+    if (scrollPaperToText && anchor) {
+      viewer.leadText();
+      if (call) navigation.alignAfterScroll(call, () => (window.innerHeight - call.getBoundingClientRect().height) / 2);
+      const maxScroll = paperStage.scrollHeight - paperStage.clientHeight;
+      const target = Math.max(0, Math.min(maxScroll, paperStage.scrollTop + anchorY
+        + anchor.getBoundingClientRect().height / 2 - window.innerHeight / 2));
+      anchorY += paperStage.scrollTop - target;
+      paperStage.scrollTo({top: target, behavior});
+    }
+    if (card) {
+      const canvasRect = marginCanvas.getBoundingClientRect();
+      const desiredOffset = anchor
+        ? Math.max(12, Math.min(canvasRect.height - 180, anchorY - canvasRect.top - 12))
+        : 24;
+      const cardTop = marginCanvas.scrollTop + card.getBoundingClientRect().top - canvasRect.top;
+      marginCanvas.scrollTo({top: Math.max(0, cardTop - desiredOffset), behavior});
+    }
+  }
+
+  // === Draggable Expandable Editor Overlay ===
+  function openEditor(ctx) {
+    editorCtx = ctx;
+    const isReply = ctx.mode === 'new_reply' || ctx.mode === 'edit_reply';
+    bindTranslation($('editor-win-title'), '', ctx.mode);
+    bindTranslation($('editor-submit'), '', ctx.mode.startsWith('edit_') ? 'save' : 'publish');
+
+    if (ctx.quote) {
+      $('ed-sec-quote').hidden = false;
+      $('ed-sec-quote').open = true;
+      $('ed-quote-text').textContent = `“${ctx.quote}”`;
+    } else {
+      $('ed-sec-quote').hidden = true;
+    }
+
+    $('ed-sec-meta').hidden = isReply;
+    if (!isReply) {
+      $('ed-sec-meta').open = true;
+      $('ed-title').value = ctx.title || '';
+    }
+
+    $('ed-sec-instruction').open = true;
+    $('ed-instruction').value = ctx.instruction || '';
+    $('ed-sec-suggestion').open = true;
+    $('ed-suggestion').value = ctx.suggestion || '';
+    $('ed-toggle-preview').checked = true;
+    updateEditorPreview();
+
+    editorWindow.style.left = '';
+    editorWindow.style.top = '';
+    editorWindow.style.margin = '';
+    editorOverlay.hidden = false;
+    $('ed-instruction').focus({preventScroll: true});
+  }
+
+  function closeEditor() {
+    editorOverlay.hidden = true;
+    editorCtx = null;
+  }
+
+  function updateEditorPreview() {
+    const show = $('ed-toggle-preview').checked;
+    const box = $('ed-preview-box');
+    const val = $('ed-suggestion').value.trim();
+    if (!show || !val) {
+      box.hidden = true;
+      return;
+    }
+    box.hidden = false;
+    box.innerHTML = renderLatexInlineText(val);
+  }
+
+  $('ed-toggle-preview').addEventListener('change', updateEditorPreview);
+  $('ed-suggestion').addEventListener('input', updateEditorPreview);
+  $('editor-close').addEventListener('click', closeEditor);
+  $('editor-cancel').addEventListener('click', closeEditor);
+  closeOnBackdrop(editorOverlay, closeEditor);
+
+  $('editor-toggle-all').addEventListener('click', () => {
+    const secs = [...editorWindow.querySelectorAll('details.ed-section:not([hidden])')];
+    const anyOpen = secs.some((d) => d.open);
+    secs.forEach((d) => { d.open = !anyOpen; });
+  });
+
+  (() => {
+    const handle = $('editor-drag-handle');
+    let dragging = false, startX = 0, startY = 0, origLeft = 0, origTop = 0;
+    handle.addEventListener('mousedown', (e) => {
+      if (e.target.closest('button')) return;
+      dragging = true;
+      origLeft = editorWindow.offsetLeft;
+      origTop = editorWindow.offsetTop;
+      startX = e.clientX;
+      startY = e.clientY;
+      editorWindow.style.left = `${origLeft}px`;
+      editorWindow.style.top = `${origTop}px`;
+      editorWindow.style.margin = '0';
+      e.preventDefault();
+    });
+    document.addEventListener('mousemove', (e) => {
+      if (!dragging) return;
+      const nx = Math.max(8, Math.min(window.innerWidth - 120, origLeft + (e.clientX - startX)));
+      const ny = Math.max(8, Math.min(window.innerHeight - 60, origTop + (e.clientY - startY)));
+      editorWindow.style.left = `${nx}px`;
+      editorWindow.style.top = `${ny}px`;
+    });
+    document.addEventListener('mouseup', () => { dragging = false; });
+  })();
+
+  $('editor-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const context = editorCtx;
+    const submit = $('editor-submit');
+    if (!context || submit.disabled) return;
+    const instruction = $('ed-instruction').value.trim();
+    const suggestion = $('ed-suggestion').value.trim();
+    if (!instruction && !suggestion) return toast('ERR_EMPTY_COMMENT');
+
+    submit.disabled = true;
+    try {
+      let res;
+      if (context.mode === 'new_comment') {
+        const sel = context.selection;
+        res = await api('./api/comments', {
+          method: 'POST',
+          body: JSON.stringify({
+            blockId: sel.blockId,
+            subsection: sel.subsection,
+            quote: sel.quote,
+            anchorStart: sel.anchorStart,
+            anchorEnd: sel.anchorEnd,
+            anchorExact: sel.anchorExact, anchorOffset: sel.anchorOffset, prefix: sel.prefix, suffix: sel.suffix,
+            title: $('ed-title').value.trim(),
+            category: 'Comment',
+            comment: instruction,
+            suggestion,
+          }),
+        });
+        setActiveComment(res.comment.id);
+        window.getSelection()?.removeAllRanges();
+        toast('posted');
+      } else if (context.mode === 'edit_comment') {
+        res = await api(`./api/comments/${encodeURIComponent(context.commentId)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            title: $('ed-title').value.trim(),
+            comment: instruction,
+            suggestion,
+          }),
+        });
+        setActiveComment(context.commentId);
+        toast('saved');
+      } else if (context.mode === 'new_reply') {
+        const c = comments.find(item => item.id === context.commentId);
+        if (!c) return toast('ERR_COMMENT_NOT_FOUND');
+        closeEditor();
+        return publishReply(c, instruction, suggestion);
+      } else if (context.mode === 'edit_reply') {
+        res = await api(`./api/comments/${encodeURIComponent(context.commentId)}/replies/${encodeURIComponent(context.replyId)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ text: instruction, suggestion }),
+        });
+        setActiveComment(context.commentId);
+        toast('saved');
+      }
+      if (editorCtx === context) closeEditor();
+      if (res) applyLocalUpdate(res.comment, res.version);
+    } catch (err) {
+      if (err.commentId) {
+        if (editorCtx === context) closeEditor();
+        const latest = await api('./api/state').catch(() => null);
+        if (latest) {
+          reconcileComments(latest.comments);
+          stateVersion = latest.version;
+        }
+        focusComment(err.commentId, false);
+      }
+      toast(err.code || 'ERR_INTERNAL');
+    } finally {
+      submit.disabled = false;
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      if (!editorOverlay.hidden) closeEditor();
+      if (!historyDrawer.hidden) historyDrawer.hidden = true;
+      if (!lightbox.hidden) lightbox.hidden = true;
+      if (isMobile()) {
+        layout.set('toc',false);
+        layout.set('notes',false);
+      }
+    }
+  });
+
+  // Show the note button for a selection within one source block.
+  let selectionTimer;
+  function scheduleSelection() {
+    clearTimeout(selectionTimer);
+    selectionTimer = setTimeout(() => {
+      if (!editorOverlay.hidden || appEl.hidden) return;
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || !sel.rangeCount) {
+        selectionBtn.hidden = true;
+        return;
+      }
+      const range = sel.getRangeAt(0);
+      const container = range.commonAncestorContainer.nodeType === 1
+        ? range.commonAncestorContainer
+        : range.commonAncestorContainer.parentElement;
+      const block = container && container.closest('[data-block-id]');
+      if (!block || !$('paper-stage').contains(block)) {
+        selectionBtn.hidden = true;
+        return;
+      }
+
+      // Check if selection overlaps an existing annotation in this block
+      let overlapId = null;
+      const existingMarks = block.querySelectorAll('[data-comment-id]');
+      for (const m of existingMarks) {
+        try {
+          if (range.intersectsNode(m)) {
+            overlapId = m.dataset.commentId;
+            break;
+          }
+        } catch {}
+      }
+
+      const anchor = selectionAnchor(block, range);
+      if (!anchor && !overlapId) { selectionBtn.hidden = true; return; }
+      if ($('paper-popover').contains(block)) navigation.pinFootnote();
+      const rect = range.getBoundingClientRect();
+      pendingSelection = {
+        blockId: block.dataset.blockId,
+        subsection: block.dataset.sub || '',
+        ...anchor,
+        overlapId,
+      };
+      selectionBtn.style.left = `${Math.max(50, Math.min(window.innerWidth - 50, rect.left + rect.width / 2))}px`;
+      selectionBtn.style.top = `${Math.max(60, rect.top - 8)}px`;
+      selectionBtn.hidden = false;
+    }, 10);
+  }
+  document.addEventListener('mouseup', scheduleSelection);
+  document.addEventListener('selectionchange', scheduleSelection);
+  selectionBtn.addEventListener('mousedown', e => e.preventDefault());
+
+  selectionBtn.addEventListener('click', () => {
+    if (!pendingSelection) return;
+    selectionBtn.hidden = true;
+    if (pendingSelection.overlapId) {
+      window.getSelection()?.removeAllRanges();
+      toast('selectionOverlap');
+      focusComment(pendingSelection.overlapId, false);
+      return;
+    }
+    openEditor({
+      mode: 'new_comment',
+      selection: pendingSelection,
+      quote: pendingSelection.quote,
+    });
+  });
+
+  // Filters
+  function setStatusFilter(status) {
+    filterStatus = status;
+    for (const id of footnotePositions.keys()) reanchorBlock(id);
+    $('status-filter').querySelectorAll('button').forEach(button => {
+      button.classList.toggle('active', button.dataset.status === status);
+    });
+    renderCommentsList();
+    updateCountersAndTOC();
+  }
+
+  $('status-filter').addEventListener('click', (e) => {
+    const button = e.target.closest('button[data-status]');
+    if (button) setStatusFilter(button.dataset.status);
+  });
+  function buildAcceptedMarkdown() {
+    const accepted = commentsInPaperOrder(c => c.status === 'accepted');
+    const lines = ['# ' + t('exportHeading', {title:paperData.title || 'Fineleaf'}), ''];
+    if (!accepted.length) return lines.concat(t('noAccepted')).join('\n');
+    for (const c of accepted) {
+      const info = getActiveAcceptedInfo(c);
+      const section = c.subsection || c.section;
+      lines.push(`## ${section ? `[${section}] ` : ''}${c.title || t('revision')}`);
+      if (c.quote) lines.push(`- **${t('exportOriginal')}**: ${c.quote}`);
+      if (info?.isDelete) {
+        lines.push(`- **${t('exportAction')}**: ${t('deleteSentence')} (${t('exportSource', {name:info.sourceName})})`);
+      } else if (info?.text) {
+        lines.push(`- **${t('exportRewrite')}** (${t('exportSource', {name:info.sourceName})}):\n\`\`\`latex\n${info.text}\n\`\`\``);
+      }
+      const notes = c.replies.filter(reply => reply.text).map(reply => `${reply.author?.name || t('anonymous')}: ${reply.text}`);
+      if (notes.length) lines.push(`- **${t('exportNotes')}**: ${notes.join(' | ')}`);
+      lines.push('');
+    }
+    return lines.join('\n');
+  }
+
+  function renderDrawerAccepted() {
+    const accepted = commentsInPaperOrder(c => c.status === 'accepted');
+    $('tab-cnt-accepted').textContent = accepted.length;
+    const list = $('accepted-list');
+    if (!accepted.length) {
+      list.innerHTML = `<div style="color:var(--text-light);font-size:12.5px;padding:12px 0;">${t('noAccepted')}</div>`;
+      return;
+    }
+    list.innerHTML = accepted.map((c) => {
+      const info = getActiveAcceptedInfo(c);
+      return `
+        <div class="history-item" data-jump="${escapeHtml(c.id)}">
+          <div class="history-item-top">
+            <span>${escapeHtml(c.subsection || '')} ${escapeHtml(c.title || t('revision'))}</span>
+            <span class="history-time">${escapeHtml(info?.sourceName || '')}</span>
+          </div>
+          ${c.quote ? `<div class="diff-old">${escapeHtml(c.quote)}</div>` : ''}
+          ${info?.isDelete
+            ? `<div style="color:#b91c1c;font-weight:600;margin-top:4px;">${t('deleteSentence')}</div>`
+            : `<div class="diff-new">${renderLatexInlineText(info?.text || '')}</div>`}
+        </div>`;
+    }).join('');
+    list.querySelectorAll('[data-jump]').forEach((el) => {
+      el.addEventListener('click', () => {
+        historyDrawer.hidden = true;
+        focusComment(el.dataset.jump, true);
+      });
+    });
+  }
+
+  async function renderDrawerActivity() {
+    const list = $('history-list');
+    list.innerHTML = `<div style="color:var(--text-light)">${t('loading')}</div>`;
+    try {
+      const data = await api('./api/history');
+      const items = (data.entries || []).filter((e) => e.action !== 'login' && e.action !== 'seed_review');
+      if (!items.length) {
+        list.innerHTML = `<div style="color:var(--text-light);font-size:12.5px;padding:12px 0;">${t('noActivity')}</div>`;
+        return;
+      }
+      list.innerHTML = items.map((e) => `
+        <div class="history-item" ${e.commentId ? `data-jump="${escapeHtml(e.commentId)}"` : ''}>
+          <div class="history-item-top">
+            <span>${escapeHtml(e.actor?.name || '')} · ${t(e.action) === e.action ? t('unknownActivity') : t(e.action)}</span>
+            <span class="history-time">${formatTime(e.ts)}</span>
+          </div>
+          ${e.title ? `<div style="color:#111827;">${escapeHtml(e.subsection ? `[${e.subsection}] ` : '')}${escapeHtml(e.title)}</div>` : ''}
+          ${e.text ? `<div style="color:var(--text-muted);margin-top:2px;">${escapeHtml(e.text)}</div>` : ''}
+        </div>`).join('');
+      list.querySelectorAll('[data-jump]').forEach((el) => {
+        el.addEventListener('click', () => {
+          historyDrawer.hidden = true;
+          focusComment(el.dataset.jump, true);
+        });
+      });
+    } catch (err) {
+      list.innerHTML = `<div style="color:var(--major)">${escapeHtml(errorMessage(err))}</div>`;
+    }
+  }
+
+  $('drawer-tabs').addEventListener('click', (e) => {
+    const tab = e.target.closest('[data-tab]');
+    if (!tab) return;
+    const name = tab.dataset.tab;
+    $('drawer-tabs').querySelectorAll('.drawer-tab').forEach((b) => b.classList.toggle('active', b === tab));
+    $('drawer-accepted-pane').hidden = name !== 'accepted';
+    $('drawer-activity-pane').hidden = name !== 'activity';
+    if (name === 'activity') renderDrawerActivity();
+    else renderDrawerAccepted();
+  });
+
+  $('btn-history').addEventListener('click', () => {
+    historyDrawer.hidden = false;
+    renderDrawerAccepted();
+    if (!$('drawer-activity-pane').hidden) renderDrawerActivity();
+  });
+  $('btn-copy-accepted').addEventListener('click', () => {
+    navigator.clipboard.writeText(buildAcceptedMarkdown()).then(() => toast('acceptedCopied'), () => toast('clipboardFailed'));
+  });
+  $('history-close').addEventListener('click', () => { historyDrawer.hidden = true; });
+  closeOnBackdrop(historyDrawer, () => { historyDrawer.hidden = true; });
+  closeOnBackdrop(lightbox, () => { lightbox.hidden = true; });
+  closeOnBackdrop(lightbox.firstElementChild, () => { lightbox.hidden = true; }, () => true);
+
+  $('btn-download-pdf').addEventListener('click', async () => {
+    const button = $('btn-download-pdf');
+    button.disabled = true;
+    try {
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(new Blob([await fetchPdfBytes()], {type:'application/pdf'}));
+      const slug = paperData.slug || paperData.title?.normalize('NFKD').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '');
+      link.download = (slug || 'paper') + '.pdf';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    } catch (error) {
+      toast(error.code || 'ERR_INTERNAL');
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  function switchLanguage() {
+    toggleLanguage();
+    showAuthError(authErrorCode);
+    if (!paperData) return;
+    const form = document.activeElement?.closest('[data-reply-form]');
+    const focusName = form && document.activeElement.name;
+    const selection = focusName && [document.activeElement.selectionStart, document.activeElement.selectionEnd];
+    renderCommentsList();
+    const replacement = focusName && cardFor(form.dataset.replyForm)?.querySelector(`[name="${focusName}"]`);
+    if (replacement) {
+      replacement.focus({preventScroll:true});
+      replacement.setSelectionRange(...selection);
+    }
+    for (const image of paperBody.querySelectorAll('figure img')) {
+      image.alt = t('figureAlt', {number:image.closest('figure').dataset.figureNumber});
+    }
+    // Restoring an annotated block uses cached markup, including citation labels.
+    for (const base of baseBlockHtml.values()) {
+      const content = document.createElement('template');
+      content.innerHTML = base.html;
+      applyTranslations(content.content);
+      base.html = content.innerHTML;
+    }
+    navigation.schedulePosition();
+    renderDrawerAccepted();
+    if (!historyDrawer.hidden && !$('drawer-activity-pane').hidden) renderDrawerActivity();
+  }
+
+  $('btn-lang').addEventListener('click', switchLanguage);
+  $('auth-lang-btn').addEventListener('click', switchLanguage);
+  $('demo-reset-btn').addEventListener('click', async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      clearTimeout(pollTimer);
+      syncGeneration++;
+      await (await demoAdapter).resetDemo();
+      await signIn('guest', {});
+      filterStatus = 'all';
+      paperStage.scrollTop = 0;
+      marginCanvas.scrollTop = 0;
+      await enterWorkspace();
+      setStatusFilter('all');
+      if (!historyDrawer.hidden && !$('drawer-activity-pane').hidden) renderDrawerActivity();
+      viewer.leadText();
+      viewer.schedule();
+      toast('demoReset');
+    } catch (error) {
+      startPolling();
+      toast(error.code || 'ERR_INTERNAL');
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  async function boot() {
+    try {
+      config = await api('./api/config');
+      await initializeLanguage(config, demo);
+      updatePaperMetadata();
+      $('demo-ribbon').hidden = !demo;
+      if (auth?.authMode !== config.authMode) saveAuth(null);
+      if (config.authMode === 'none' && !auth) await signIn('guest', {});
+      if (auth) await enterWorkspace();
+      else {
+        configureAuth();
+        showAuthGate();
+      }
+    } catch (error) {
+      if (!config) await initializeLanguage({}, demo).catch(() => {});
+      if (config) configureAuth();
+      authForm.hidden = !config || config.authMode === 'none';
+      showAuthGate(error.code || 'ERR_INTERNAL');
+    }
+  }
+  boot();
+})();

@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Fineleaf</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="./katex/katex.min.css" />
+  <link rel="stylesheet" href="./styles.css" />
+  <script defer src="./katex/katex.min.js"></script>
+</head>
+<body>
+  <div id="auth-gate" class="auth-gate" hidden>
+    <div class="auth-card">
+      <div class="auth-top-row">
+        <div class="auth-brand">
+          <span class="fineleaf-logo-lg">
+            <svg viewBox="0 0 28 28" width="26" height="26" fill="none" aria-hidden="true">
+              <rect x="3" y="3" width="22" height="22" rx="6" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1.2"/>
+              <path d="M9 20.5C9 13.5 13.2 8.5 20 7.5C19 14.3 14.5 18.8 9 20.5Z" fill="#2563EB" fill-opacity="0.16" stroke="#2563EB" stroke-width="1.7" stroke-linejoin="round"/>
+              <path d="M9 20.5L15.8 13.2" stroke="#0F172A" stroke-width="1.6" stroke-linecap="round"/>
+              <path d="M18.8 17.5H20.8M17.2 20H20.8" stroke="#059669" stroke-width="1.6" stroke-linecap="round"/>
+            </svg>
+          </span>
+          <div class="auth-brand-text">
+            <h1>Fineleaf</h1>
+            <p id="auth-paper-sub" class="auth-paper-sub"></p>
+          </div>
+        </div>
+        <button type="button" id="auth-lang-btn" class="lang-toggle" data-i18n="language" data-i18n-aria-label="switchLanguage" data-i18n-title="switchLanguage"></button>
+      </div>
+      <div id="auth-tabs" class="auth-tabs" hidden>
+        <button type="button" class="auth-tab active" data-auth-tab="login" data-i18n="login"></button>
+        <button type="button" class="auth-tab" data-auth-tab="register" data-i18n="register"></button>
+      </div>
+      <div id="auth-error" class="auth-error" role="alert" hidden></div>
+      <form id="auth-form">
+        <div id="field-identifier" class="field" hidden>
+          <label for="auth-identifier" data-i18n="identifier"></label>
+          <input id="auth-identifier" type="text" autocomplete="username" data-i18n-placeholder="identifier" disabled />
+        </div>
+        <div id="field-email" class="field" hidden>
+          <label for="auth-email" data-i18n="email"></label>
+          <input id="auth-email" type="email" autocomplete="email" maxlength="254" data-i18n-placeholder="email" disabled />
+        </div>
+        <div id="field-username" class="field" hidden>
+          <label for="auth-username" data-i18n="displayName"></label>
+          <input id="auth-username" type="text" autocomplete="nickname" maxlength="40" data-i18n-placeholder="displayName" disabled />
+        </div>
+        <div id="field-passcode" class="field" hidden>
+          <label for="auth-passcode" data-i18n="passcode"></label>
+          <input id="auth-passcode" type="password" autocomplete="current-password" data-i18n-placeholder="passcode" disabled />
+        </div>
+        <div id="field-password" class="field" hidden>
+          <label for="auth-password" data-i18n="password"></label>
+          <input id="auth-password" type="password" autocomplete="current-password" maxlength="1024" data-i18n-placeholder="password" disabled />
+        </div>
+        <div id="field-invite-code" class="field" hidden>
+          <label for="auth-invite-code" data-i18n="inviteCode"></label>
+          <input id="auth-invite-code" type="password" autocomplete="off" data-i18n-placeholder="inviteCode" disabled />
+        </div>
+        <button id="auth-submit" type="submit" class="btn-primary btn-full" data-i18n="login"></button>
+      </form>
+    </div>
+  </div>
+  <!-- Main Workspace -->
+  <div id="app" class="app-shell" hidden>
+    <div id="demo-ribbon" class="demo-ribbon" hidden>
+      <div class="demo-ribbon-left">
+        <span class="demo-badge" data-i18n="demoBadge"></span>
+        <span id="demo-attribution" class="demo-ribbon-text"></span>
+      </div>
+      <div class="demo-ribbon-actions">
+        <a class="demo-link" href="../" data-i18n="overview"></a>
+        <button type="button" id="demo-reset-btn" class="demo-reset-btn" data-i18n="resetDemo"></button>
+        <a class="demo-link" href="https://github.com/whk-sjtu/fineleaf" data-i18n="github"></a>
+      </div>
+    </div>
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="pane-tools" role="group" data-i18n-aria-label="panes">
+          <button id="btn-toggle-toc" type="button" aria-controls="toc-sidebar" data-i18n="toc"></button>
+          <button id="btn-toggle-pdf" type="button" aria-controls="pdf-pane" data-i18n="pdf"></button>
+          <button id="btn-toggle-text" type="button" aria-controls="paper-stage" data-i18n="text"></button>
+          <button id="btn-toggle-notes" type="button" aria-controls="margin-pane" data-i18n="notes"></button>
+        </div>
+        <span id="sync-error" role="status" hidden data-i18n="reconnecting"></span>
+      </div>
+
+      <div class="topbar-center">
+        <div class="seg-group" id="status-filter" role="group" data-i18n-aria-label="statusFilter">
+          <button data-status="all" class="seg-btn active"><span class="translated-label" data-i18n="all"></span> <span id="cnt-all">0</span></button>
+          <button data-status="open" class="seg-btn"><span class="translated-label" data-i18n="open"></span> <span id="cnt-open">0</span></button>
+          <button data-status="accepted" class="seg-btn"><span class="translated-label" data-i18n="accepted"></span> <span id="cnt-accepted">0</span></button>
+          <button data-status="dismissed" class="seg-btn"><span class="translated-label" data-i18n="dismissed"></span> <span id="cnt-dismissed">0</span></button>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <button type="button" id="btn-history" class="icon-btn" data-i18n-title="history" data-i18n-aria-label="history">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5v5h5"/><path d="M3.5 10a8.5 8.5 0 1 1 .8 6"/><path d="M12 7v5l3.5 2"/></svg>
+        </button>
+        <button type="button" id="btn-download-pdf" class="icon-btn" data-i18n-title="downloadPdf" data-i18n-aria-label="downloadPdf">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>
+        </button>
+        <button type="button" id="btn-lang" class="lang-toggle" data-i18n="language" data-i18n-aria-label="switchLanguage" data-i18n-title="switchLanguage"></button>
+        <div id="collaborators" data-i18n-aria-label="collaborators" role="group" hidden></div>
+        <div class="user-pill" id="user-pill">
+          <span class="user-avatar" id="user-avatar" aria-hidden="true"></span>
+          <span id="user-name-label"></span>
+          <button id="btn-edit-name" class="logout-btn" data-i18n="editName" hidden></button>
+          <button id="btn-logout" class="logout-btn" data-i18n="signOut"></button>
+        </div>
+      </div>
+    </header>
+
+    <div id="toc-backdrop" class="toc-backdrop" hidden></div>
+
+    <div class="workspace-grid" id="workspace-grid">
+      <!-- Left TOC -->
+      <aside class="toc-sidebar" id="toc-sidebar">
+        <div class="toc-head-row">
+          <span class="toc-header" data-i18n="toc"></span>
+          <button id="btn-close-toc" class="icon-btn toc-close-mobile" data-i18n-aria-label="closeToc">✕</button>
+        </div>
+        <nav id="toc-nav" class="toc-nav"></nav>
+      </aside>
+
+      <section id="pdf-pane" data-i18n-aria-label="pdf" hidden>
+        <div id="pdf-status" role="status"></div>
+        <div id="pdf-pages"></div>
+      </section>
+
+      <!-- Center Single-Column Paper -->
+      <main class="paper-stage" id="paper-stage" data-i18n-aria-label="text">
+        <article class="paper-sheet" id="paper-sheet">
+          <div class="paper-header" id="paper-header"></div>
+          <div class="paper-body" id="paper-body"></div>
+          <section class="paper-footnotes" id="paper-footnotes" hidden></section>
+          <section class="paper-references" id="paper-references"></section>
+        </article>
+        <aside id="paper-popover" role="dialog" tabindex="-1" hidden></aside>
+      </main>
+
+      <!-- Right Margin Annotations (Desktop Rail / Mobile Bottom Sheet) -->
+      <aside class="margin-pane" id="margin-pane">
+        <div class="margin-header">
+          <div class="margin-navigation">
+            <button type="button" id="btn-first-pending" class="cc-act-btn" disabled data-i18n-title="noPending" data-i18n="firstPending"></button>
+            <button type="button" id="btn-next-pending" class="cc-act-btn" disabled data-i18n-title="noPending" data-i18n="nextPending"></button>
+          </div>
+          <div class="margin-summary">
+            <button type="button" id="btn-close-sheet" class="icon-btn mobile-only" data-i18n-aria-label="closeNotes">✕</button>
+            <span class="margin-title" data-i18n="notes"></span>
+            <span class="margin-sub" id="margin-count">0</span>
+          </div>
+        </div>
+        <div class="margin-canvas" id="margin-canvas"></div>
+      </aside>
+    </div>
+
+    <!-- Mobile floating button to open comments sheet -->
+    <button type="button" id="btn-mobile-comments" class="mobile-fab mobile-only">
+      <span class="translated-label" data-i18n="notes"></span> <span id="mobile-fab-count">0</span>
+    </button>
+  </div>
+
+  <!-- Floating Selection Popover -->
+  <button id="selection-btn" class="selection-popover" hidden>
+    <span aria-hidden="true">+</span> <span class="translated-label" data-i18n="addNote"></span>
+  </button>
+
+  <!-- Draggable Expandable Editor Overlay (Comments & Replies) -->
+  <div id="editor-overlay" class="editor-overlay" hidden>
+    <div id="editor-window" class="editor-window" role="dialog" aria-modal="true" aria-labelledby="editor-win-title">
+      <div id="editor-drag-handle" class="editor-win-head">
+        <div class="editor-win-title-wrap">
+          <span class="drag-grip" aria-hidden="true">⋮⋮</span>
+          <h3 id="editor-win-title" data-i18n="new_comment"></h3>
+        </div>
+        <div class="editor-win-controls">
+          <button type="button" class="icon-btn" id="editor-toggle-all" data-i18n-title="toggleSections">⇅</button>
+          <button type="button" class="icon-btn" id="editor-close" data-i18n-aria-label="close">✕</button>
+        </div>
+      </div>
+
+      <form id="editor-form" class="editor-win-body">
+        <details id="ed-sec-quote" class="ed-section" open hidden>
+          <summary class="ed-sec-head">
+            <span class="ed-chevron">▾</span>
+            <span data-i18n="quote"></span>
+          </summary>
+          <div class="ed-sec-body">
+            <div id="ed-quote-text" class="composer-quote"></div>
+          </div>
+        </details>
+
+        <details id="ed-sec-meta" class="ed-section" open>
+          <summary class="ed-sec-head">
+            <span class="ed-chevron">▾</span>
+            <span data-i18n="title"></span>
+            <span class="ed-opt" data-i18n="optional"></span>
+          </summary>
+          <div class="ed-sec-body">
+            <input id="ed-title" class="ed-input" type="text" data-i18n-placeholder="titlePlaceholder" maxlength="80" />
+          </div>
+        </details>
+
+        <details id="ed-sec-instruction" class="ed-section" open>
+          <summary class="ed-sec-head">
+            <span class="ed-chevron">▾</span>
+            <span id="ed-instruction-label" data-i18n="instruction"></span>
+          </summary>
+          <div class="ed-sec-body">
+            <textarea id="ed-instruction" class="ed-textarea" rows="4" data-i18n-placeholder="instructionPlaceholder"></textarea>
+          </div>
+        </details>
+
+        <details id="ed-sec-suggestion" class="ed-section" open>
+          <summary class="ed-sec-head">
+            <span class="ed-chevron">▾</span>
+            <span data-i18n="suggestion"></span>
+            <span class="ed-opt" data-i18n="optional"></span>
+          </summary>
+          <div class="ed-sec-body">
+            <textarea id="ed-suggestion" class="ed-textarea ed-mono" rows="4" data-i18n-placeholder="suggestionPlaceholder"></textarea>
+            <div id="ed-preview-box" class="ed-preview" hidden></div>
+          </div>
+        </details>
+
+        <div class="editor-win-foot">
+          <label class="toggle-chip">
+            <input type="checkbox" id="ed-toggle-preview" />
+            <span data-i18n="formulaPreview"></span>
+          </label>
+          <div class="modal-actions">
+            <button type="button" class="btn-ghost" id="editor-cancel" data-i18n="cancel"></button>
+            <button type="submit" class="btn-primary" id="editor-submit" data-i18n="publish"></button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Review Changes & Activity Drawer -->
+  <div id="history-drawer" class="drawer-backdrop" hidden>
+    <div class="drawer-panel">
+      <div class="drawer-head">
+        <h3 data-i18n="history"></h3>
+        <button class="icon-btn" id="history-close" data-i18n-aria-label="close">✕</button>
+      </div>
+      <div class="drawer-tabs" id="drawer-tabs">
+        <button class="drawer-tab active" data-tab="accepted"><span class="translated-label" data-i18n="acceptedChanges"></span> <span id="tab-cnt-accepted">0</span></button>
+        <button class="drawer-tab" data-tab="activity" data-i18n="activity"></button>
+      </div>
+      <div id="drawer-accepted-pane" class="drawer-body">
+        <div class="drawer-toolbar">
+          <button type="button" id="btn-copy-accepted" class="btn-primary btn-sm" data-i18n="copyAccepted"></button>
+        </div>
+        <div id="accepted-list" class="history-list"></div>
+      </div>
+      <div id="drawer-activity-pane" class="drawer-body" hidden>
+        <div id="history-list" class="history-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Image Lightbox -->
+  <div id="lightbox" class="modal-backdrop" hidden>
+    <div class="lightbox-inner">
+      <img id="lightbox-img" data-i18n-alt="figurePreview" />
+      <p id="lightbox-cap"></p>
+    </div>
+  </div>
+
+  <dialog id="name-dialog" class="auth-card" aria-labelledby="name-heading">
+    <form id="name-form">
+      <div class="field">
+        <label id="name-heading" for="name-input" data-i18n="displayName"></label>
+        <input id="name-input" type="text" maxlength="40" autocomplete="nickname" required />
+      </div>
+      <div class="modal-actions">
+        <button type="button" id="name-cancel" class="btn-ghost" data-i18n="cancel"></button>
+        <button type="submit" class="btn-primary" data-i18n="save"></button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Toast -->
+  <div id="toast" class="toast" role="status" hidden></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
