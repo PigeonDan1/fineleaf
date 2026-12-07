@@ -35,15 +35,16 @@ MAX_RESULT_CHARS = 1024 * 1024
 SECRET_KEYS = {"SYNC_API_KEY", "FINELEAF_TOKEN", "AUTH_TOKEN_SECRET"}
 SEG_CHAR = r"(?:[^\s\"'`<>|;,)\].\\/]|(?:\.(?=[A-Za-z0-9_-])))"
 URL_CHAR = r"(?:[^\s\"'`<>|)\];,.]|[;,.](?=\S))"
-SPACE_SKIP = r"(?!and\b|or\b|to\b|from\b|in\b|on\b|with\b|for\b|at\b|by\b|and/or\b|to/from\b)"
+DIR_SKIP = r"(?!and/or\b|to/from\b)"
+SPACE_SKIP = r"(?!and\b|or\b|to\b|from\b|in\b|on\b|with\b|for\b|at\b|by\b)"
 SPACED_FILENAME = (
     rf"{SPACE_SKIP}[A-Za-z0-9_@-]+(?: +{SPACE_SKIP}[A-Za-z0-9_@-]+){{0,3}}"
     rf" +{SPACE_SKIP}[A-Za-z0-9._@-]*[A-Za-z0-9_-]\.[A-Za-z0-9]{{1,12}}"
 )
-PATH_DIR_SEG = rf"{SEG_CHAR}+(?: +{SPACE_SKIP}[A-Za-z0-9._@-]+){{0,4}}(?=[\\/])"
+PATH_DIR_SEG = rf"{SEG_CHAR}+(?: +{DIR_SKIP}[A-Za-z0-9._@-]+){{0,4}}(?=[\\/])"
 PATH_ANY_SEG = rf"(?:{SPACED_FILENAME}|{PATH_DIR_SEG}|{SEG_CHAR}+)"
 POSIX_SEG = r"[A-Za-z0-9._@-]+"
-POSIX_DIR = rf"{POSIX_SEG}(?: +{SPACE_SKIP}[A-Za-z0-9._@-]+){{0,4}}(?=/)"
+POSIX_DIR = rf"{POSIX_SEG}(?: +{DIR_SKIP}[A-Za-z0-9._@-]+){{0,4}}(?=/)"
 LOCAL_PATH_PATTERNS = (
     rf"file://[\\/]*{PATH_ANY_SEG}(?:[\\/]{PATH_ANY_SEG})*/?",
     rf"\\\\{SEG_CHAR}+(?:[\\/]{PATH_ANY_SEG})+/?",
