@@ -34,12 +34,16 @@ MAX_EVENT_CHARS = 256 * 1024
 MAX_RESULT_CHARS = 1024 * 1024
 SECRET_KEYS = {"SYNC_API_KEY", "FINELEAF_TOKEN", "AUTH_TOKEN_SECRET"}
 PATH_END = r"(?:[^\s\"'`<>|;,)\].]|\.(?=\S))"
-PATH_PATTERNS = (
+LOCAL_PATH_PATTERNS = (
     rf"file://{PATH_END}+",
-    rf"\\\\{PATH_END}+\\{PATH_END}+",
-    rf"(?<![A-Za-z0-9_])[A-Za-z]:\\{PATH_END}+",
-    rf"(?<![A-Za-z0-9_])~(?:/{PATH_END}+)+/?",
+    rf"\\\\{PATH_END}+[\\/]{PATH_END}+",
+    rf"(?<![A-Za-z0-9_./:-])[A-Za-z]:[\\/]{PATH_END}+",
+    rf"(?<![A-Za-z0-9_./:-])~(?:[\\/]{PATH_END}+)+/?",
     rf"(?<![A-Za-z0-9_./:-])/(?:[A-Za-z0-9._@-]+/)+(?:[A-Za-z0-9._@-]*[A-Za-z0-9_@-])/?",
+)
+URL_PATTERN = rf"https?://{PATH_END}+"
+QUOTED_PATH = re.compile(
+    r"^(?:file://[^\r\n]+|\\\\[^\r\n]+|[A-Za-z]:[\\/][^\r\n]+|~[\\/][^\r\n]+|/(?:[^/\\\r\n]+/)+[^/\\\r\n]+/?)$"
 )
 CODEX_OPTIONS = ["--json", "--skip-git-repo-check",
                  "-c", 'approval_policy="never"', "-c", 'sandbox_mode="workspace-write"',
@@ -240,17 +244,50 @@ def now():
 
 
 def safe_summary(value, roots=()):
-    value = re.sub(r"#code=[^\s]+", "#code=[redacted]", value)
     secrets = {secret for key, secret in os.environ.items() if secret and
                (key in SECRET_KEYS or key.startswith(("AUTH_PASSCODE_", "AUTH_INVITE_")))}
     for secret in sorted(secrets, key=len, reverse=True):
         value = value.replace(secret, "[redacted]")
-    normalized_roots = {candidate for root in roots if root
-                        for candidate in (str(Path(root)), Path(root).as_posix()) if len(candidate) > 1}
-    for root in sorted(normalized_roots, key=len, reverse=True):
-        value = re.sub(rf"(?<![A-Za-z0-9_./:-]){re.escape(root)}(?:[\\/]{PATH_END}+)?/?", "[redacted]", value)
-    for pattern in PATH_PATTERNS:
-        value = re.sub(pattern, "[redacted]", value)
+    normalized_roots = sorted(
+        {candidate for root in roots if root
+         for candidate in (str(Path(root)), Path(root).as_posix()) if len(candidate) > 1},
+        key=len,
+        reverse=True,
+    )
+    root_alt = "|".join(re.escape(root) for root in normalized_roots)
+    inner_parts = [f"(?P<url>{URL_PATTERN})"]
+    if root_alt:
+        inner_parts.append(
+            rf"(?P<root>(?<![A-Za-z0-9_./:-])(?:{root_alt})"
+            rf"(?:(?:[\\/]{PATH_END}+)+(?:\s+(?!and/or\b|to/from\b)[A-Za-z0-9._@-]+)*[\\/]{PATH_END}+)*"
+            rf"(?:[\\/]{PATH_END}+)*/?)"
+        )
+    inner_parts.append(f"(?P<path>{'|'.join(LOCAL_PATH_PATTERNS)})")
+    inner_parts.append(r"(?P<code>#code=[^\s\"'`<>|;,)\]]+)")
+    inner_regex = re.compile("|".join(inner_parts))
+    outer_regex = re.compile(rf'(?P<quoted>(?<![A-Za-z0-9_])(?P<quote>["\'`])(?P<body>[^\r\n]*?)(?P=quote))|{inner_regex.pattern}')
+
+    def matches_root_body(text):
+        return any(text == root or text.startswith(root + "/") or text.startswith(root + "\\") for root in normalized_roots)
+
+    def redact_inner(match):
+        url = match.group("url")
+        if url is not None:
+            return re.sub(r"#code=[^\s\"'`<>|;,)\]]+", "#code=[redacted]", url)
+        if match.group("code") is not None:
+            return "#code=[redacted]"
+        return "[redacted]"
+
+    def redact_outer(match):
+        if match.group("quoted") is not None:
+            quote, body = match.group("quote"), match.group("body")
+            stripped = body.strip()
+            if "://" not in stripped.removeprefix("file://") and (matches_root_body(stripped) or QUOTED_PATH.fullmatch(stripped)):
+                return f"{quote}[redacted]{quote}"
+            return f"{quote}{inner_regex.sub(redact_inner, body)}{quote}"
+        return redact_inner(match)
+
+    value = outer_regex.sub(redact_outer, value)
     value = "".join(" " if unicodedata.category(char) == "Cc" else char for char in value)
     return " ".join(value.split()).encode("utf-16-le")[:2000].decode("utf-16-le", errors="ignore").strip()
 
