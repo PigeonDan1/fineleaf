@@ -167,10 +167,6 @@ a { color: inherit; }
   flex: none;
   transition: transform 200ms var(--ease);
 }
-.cta-arrow {
-  display: inline-block;
-  transition: transform 180ms var(--ease);
-}
 .hero-cta:hover {
   background: var(--accent);
   border-color: var(--accent);
@@ -182,9 +178,6 @@ a { color: inherit; }
 }
 .hero-cta:hover .cta-logo {
   transform: rotate(-6deg) scale(1.06);
-}
-.hero-cta:hover .cta-arrow {
-  transform: translateX(3px);
 }
 .hero-cta:active,
 .hero-secondary:active {
@@ -402,6 +395,9 @@ a { color: inherit; }
   gap: 7px;
 }
 .copy-prompt-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   border: 1px solid var(--border-strong);
   background: var(--surface);
   color: var(--fg);
@@ -412,6 +408,18 @@ a { color: inherit; }
   border-radius: 8px;
   cursor: pointer;
   transition: background-color 150ms var(--ease), border-color 150ms var(--ease), color 150ms var(--ease);
+}
+.copy-prompt-btn svg {
+  flex: none;
+}
+.copy-prompt-btn .check-icon {
+  display: none;
+}
+.copy-prompt-btn.is-copied .copy-icon {
+  display: none;
+}
+.copy-prompt-btn.is-copied .check-icon {
+  display: inline-block;
 }
 .copy-prompt-btn:hover {
   border-color: var(--accent);
