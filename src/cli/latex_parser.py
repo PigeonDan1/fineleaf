@@ -21,13 +21,14 @@ SPACE = re.compile(r"\s+")
 HEADING = {"section": 0, "subsection": 1, "subsubsection": 2}
 MATH_ENVS = {"equation", "align", "gather", "multline", "displaymath", "eqnarray"}
 FLOAT_ENVS = {"figure", "table"}
+WRAP_FLOATS = {"wrapfigure": "figure", "wraptable": "table"}
 STYLES = {"emph": "em", "textit": "em", "textsl": "em", "textbf": "strong", "texttt": "span",
           "underline": "u", "textsuperscript": "sup", "textsubscript": "sub"}
 UNWRAP = {"text": 1, "textrm": 1, "textsf": 1, "textsc": 1, "mbox": 1,
           "url": 1, "href": 2, "textcolor": 2, "colorbox": 2, "foreignlanguage": 2}
 DROP = {"label": 1, "hspace": 1, "vspace": 1, "rule": 2, "marginpar": 1, "color": 1,
         "footnotemark": 0, "index": 1, "citeindex": 1, "smallskip": 0, "medskip": 0,
-        "bigskip": 0, "noindent": 0, "centering": 0, "maketitle": 0, "newpage": 0,
+        "bigskip": 0, "noindent": 0, "ignorespaces": 0, "centering": 0, "maketitle": 0, "newpage": 0,
         "clearpage": 0, "pagebreak": 0, "boldmath": 0, "unboldmath": 0, "and": 0,
         "tiny": 0, "scriptsize": 0, "small": 0, "large": 0, "Large": 0,
         "LARGE": 0, "huge": 0, "Huge": 0, "normalsize": 0, "footnotesize": 0,
@@ -45,7 +46,30 @@ REF_KINDS = {"section": "Section", "subsection": "Section", "subsubsection": "Se
              "figure": "Figure", "table": "Table", "equation": "Equation"}
 CITES = {"cite", "citep", "citet", "citealp", "citealt", "citeauthor", "citeyear"}
 REFS = {"ref", "eqref", "autoref", "cref", "Cref", "pageref"}
+INLINE_BUILTINS = CHARS.keys() | ACCENTS.keys() | STYLES.keys() | UNWRAP.keys() | DROP.keys() | CITES | REFS | {
+    "footnote", "footnotetext", "thanks", "nicefrac", "frac", "begin", "end", "verb"
+}
+MACRO_DEFINITIONS = {"newcommand", "renewcommand", "providecommand"}
 GRAPHIC_EXTENSIONS = (".pdf", ".png", ".jpg", ".jpeg", ".webp", ".svg")
+
+REGISTER_NUMBER = r"[+-]?\s*(?:\d+(?:\.\d*)?|\.\d+)"
+REGISTER_UNIT = r"\s*(?:true\s*)?(?:pt|pc|in|bp|cm|mm|dd|cc|sp|em|ex|mu|fil{1,3})\b"
+REGISTER = re.compile(rf"\s*=?\s*{REGISTER_NUMBER}(?:{REGISTER_UNIT}"
+                      rf"(?:\s+(?:plus|minus)\s+{REGISTER_NUMBER}{REGISTER_UNIT})*)?")
+REGISTER_NAMES = set("""
+    looseness widowpenalty clubpenalty displaywidowpenalty interlinepenalty
+    brokenpenalty exhyphenpenalty hyphenpenalty pretolerance tolerance
+    hbadness vbadness linepenalty emergencystretch parskip parindent tabcolsep
+    arraycolsep baselineskip lineskip lineskiplimit hsize vsize hfuzz vfuzz
+    abovedisplayskip belowdisplayskip abovedisplayshortskip belowdisplayshortskip
+    textwidth textheight columnsep columnwidth linewidth
+""".split())
+PARAMETER = re.compile(r"#([1-9])")
+CONTROL_SPACE = re.compile(r"[ \t]*(?:\n(?![ \t]*\n)[ \t]*)?")
+PRIMITIVE_IFS = set("""
+    if ifx ifcat ifnum ifdim ifodd ifvmode ifhmode ifmmode ifinner ifvoid ifhbox
+    ifvbox ifeof ifcase ifdefined ifcsname iffontchar ifincsname
+""".split())
 
 
 def skip_space(source, pos):
@@ -54,8 +78,8 @@ def skip_space(source, pos):
     return pos
 
 
-def group(source, pos, opening="{", closing="}"):
-    """Read a balanced group, honoring escapes and braces inside options."""
+def group(source, pos, opening="{", closing="}", *, tolerant=False):
+    """Read a balanced group, allowing the end of a sliced prose block in tolerant mode."""
     pos = skip_space(source, pos)
     if pos >= len(source) or source[pos] != opening:
         return None, pos
@@ -77,24 +101,38 @@ def group(source, pos, opening="{", closing="}"):
                 if not depth:
                     return source[start:pos], pos + 1
         pos += 1
+    if tolerant:
+        return source[start:], len(source)
     raise ValueError(f"Unclosed LaTeX group near {source[start:start + 45]!r}")
 
 
-def arguments(source, pos, count, option_limit=None):
+def arguments(source, pos, count, option_limit=None, *, tolerant=False):
     options, args = [], []
     while option_limit is None or len(options) < option_limit:
-        option, end = group(source, pos, "[", "]")
+        option, end = group(source, pos, "[", "]", tolerant=tolerant)
         if option is None:
             break
         options.append(option)
         pos = end
     for _ in range(count):
-        value, end = group(source, pos)
+        value, end = group(source, pos, tolerant=tolerant)
         if value is None:
             break
         args.append(value)
         pos = end
     return options, args, pos
+
+
+def expand_macro(source, pos, macro, *, tolerant=False):
+    arity, defaults, replacement = macro
+    options, args, end = arguments(source, pos, arity - bool(defaults), int(bool(defaults)),
+                                   tolerant=tolerant)
+    if defaults:
+        args.insert(0, options[0] if options else defaults[0])
+    if len(args) != arity:
+        return None, pos
+    return PARAMETER.sub(lambda m: args[int(m[1]) - 1] if int(m[1]) <= arity else m[0],
+                         replacement), end
 
 
 def calls(source, names, count=1):
@@ -202,7 +240,7 @@ def split_paragraphs(source):
             pos += 2
         else:
             if source[pos] in "{}":
-                depth += 1 if source[pos] == "{" else -1
+                depth = max(0, depth + (1 if source[pos] == "{" else -1))
             pos += 1
     yield source[start:]
 
@@ -212,13 +250,12 @@ def strip_comments(source):
                   lambda m: "" if m[0].startswith("%") else m[0], source)
 
 
-def read_source(path, main_dir=None, stack=()):
+def read_source(path, main_dir=None, stack=(), *, missing_inputs=None):
     path = path.resolve()
     if path in stack:
         raise ValueError(f"Circular LaTeX input: {path}")
     root = main_dir or path.parent
     source = strip_comments(path.read_text(encoding="utf-8-sig"))
-    source = re.sub(r"\\iffalse\b.*?\\fi\b", "", source, flags=re.S)
     output, cursor = [], 0
     for _, _, (name,), start, end in calls(source, {"input", "include"}):
         if start < cursor:
@@ -230,9 +267,114 @@ def read_source(path, main_dir=None, stack=()):
         if not target.is_file() and path.parent != root:
             nested = path.parent / name
             target = nested if nested.suffix else nested.with_suffix(".tex")
-        output.extend((source[cursor:start], read_source(target, root, (*stack, path))))
+        try:
+            contents = read_source(target, root, (*stack, path), missing_inputs=missing_inputs)
+        except FileNotFoundError as error:
+            if missing_inputs is None:
+                raise
+            contents = source[start:end]
+            missing_inputs[contents] = error
+        output.extend((source[cursor:start], contents))
         cursor = end
     return "".join((*output, source[cursor:]))
+
+
+def resolve_conditionals(source, reserved=()):
+    r"""Select branches for literal tests and switches declared with \newif."""
+    values = {"iftrue": True, "iffalse": False}
+    switches, macros = {}, {}
+    builtins = INLINE_BUILTINS | set(reserved)
+
+    def resolve(source, depth=0):
+        stack, output = [], []
+        active = True
+        pos = 0
+
+        def append(piece):
+            # A removed token may have separated a control word from literal letters.
+            if piece and re.match(r"[A-Za-z@]", piece) and output and re.search(r"\\[A-Za-z@]+$", output[-1]):
+                output.append(" ")
+            if piece:
+                output.append(piece)
+
+        while match := COMMAND.search(source, pos):
+            if active:
+                append(source[pos:match.start()])
+            name, pos = match[1], match.end()
+            if active and name in MACRO_DEFINITIONS and (definition := macro_definition(source, pos)):
+                target, macro, pos = definition
+                # Test conditional macro bodies at the call, when the switch values are known.
+                if target not in builtins and any(test[1] in values or test[1] in macros
+                                                 for test in COMMAND.finditer(macro[2])):
+                    macros[target] = macro
+                else:
+                    macros.pop(target, None)
+                append(source[match.start():pos])
+                continue
+            if active and name in macros and depth < 20:
+                arity, defaults, body = macros[name]
+                body = resolve(body, depth + 1)
+                expansion, end = expand_macro(source, pos, (arity, defaults, body))
+                if expansion is not None:
+                    replacement = resolve(expansion, depth + 1)
+                    pos = end
+                    if replacement.strip() == r"\ignorespaces":
+                        pos = skip_space(source, pos)
+                    else:
+                        append(replacement)
+                    continue
+            if name == "newif" and (declaration := COMMAND.match(source, skip_space(source, pos))) and (
+                declaration[1].startswith("if") and len(declaration[1]) > 2
+            ):
+                if active:
+                    condition = declaration[1]
+                    values[condition] = False
+                    switches[condition[2:] + "true"] = (condition, True)
+                    switches[condition[2:] + "false"] = (condition, False)
+                pos = declaration.end()
+            elif name in switches:
+                if active:
+                    condition, value = switches[name]
+                    values[condition] = value
+            elif name in values or name in PRIMITIVE_IFS:
+                value = values.get(name)
+                stack.append((active, value))
+                if value is None:
+                    if active:
+                        append(match[0])
+                    continue
+                active = active and value
+            elif stack and name in {"else", "fi"}:
+                outer, value = stack[-1]
+                if name == "fi":
+                    stack.pop()
+                    active = outer
+                else:
+                    active = outer and value is not True
+                if value is None:
+                    if active:
+                        append(match[0])
+                    continue
+            else:
+                if active:
+                    append(match[0])
+                continue
+            pos = CONTROL_SPACE.match(source, pos).end()
+        if active:
+            append(source[pos:])
+        return "".join(output)
+
+    return resolve(source)
+
+
+def load_source(path, reserved=()):
+    missing_inputs = {}
+    source = resolve_conditionals(read_source(path, missing_inputs=missing_inputs), reserved)
+    if missing_inputs:
+        for _, _, _, start, end in calls(source, {"input", "include"}):
+            if error := missing_inputs.get(source[start:end]):
+                raise error
+    return source
 
 
 def first_call(source, *names, default=""):
@@ -250,21 +392,29 @@ def environment(source, name, start):
     raise ValueError(f"Unclosed LaTeX environment: {name}")
 
 
+def macro_definition(source, pos):
+    pos += source[pos:pos + 1] == "*"
+    name, end = group(source, pos)
+    if name is None:
+        command = COMMAND.match(source, end)
+        if not command:
+            return None
+        name, end = command[0], command.end()
+    options, args, end = arguments(source, end, 1, 2)
+    if not args or not re.fullmatch(r"\\[A-Za-z@]+", name.strip()):
+        return None
+    arity = int(options[0]) if options and options[0].isdigit() else 0
+    if arity <= 9 and (arity or len(options) < 2):
+        return name.strip()[1:], (arity, options[1:], args[0]), end
+    return None
+
+
 def preamble_macros(source):
     macros = {}
-    for match in re.finditer(r"\\(?:newcommand|renewcommand|providecommand)\*?\s*", source):
-        name, end = group(source, match.end())
-        if name is None:
-            command = COMMAND.match(source, end)
-            if not command:
-                continue
-            name, end = command[0], command.end()
-        options, args, _ = arguments(source, end, 1, 2)
-        if not args or not re.fullmatch(r"\\[A-Za-z@]+", name.strip()):
-            continue
-        arity = int(options[0]) if options and options[0].isdigit() else 0
-        if arity <= 1:
-            macros[name.strip()[1:]] = (arity, options[1:] or [], args[0])
+    for match in COMMAND.finditer(source):
+        if match[1] in MACRO_DEFINITIONS and (definition := macro_definition(source, match.end())):
+            name, macro, _ = definition
+            macros[name] = macro
     return macros
 
 
@@ -366,10 +516,96 @@ class Block:
     anchor: str = ""
     labels: tuple = ()
     options: tuple = ()
+    caption: str = ""
+
+
+FLOAT_CONTENT = re.compile(r"\\includegraphics\b|\\begin\s*\{tabular(?:x|\*)?\}")
+MINIPAGE = re.compile(r"\\(begin|end)\s*\{minipage\}")
+
+
+def float_blocks(kind, raw):
+    captions = []
+    for match in COMMAND.finditer(raw):
+        command = match[1]
+        if command not in {"caption", "captionof"}:
+            continue
+        start = match.end() + (raw[match.end():match.end() + 1] == "*")
+        count = 1 if command == "caption" else 2
+        _, args, end = arguments(raw, start, count)
+        if len(args) == count:
+            caption_kind = kind if count == 1 else args[0].strip()
+            if caption_kind in FLOAT_ENVS:
+                captions.append((match.start(), end, caption_kind, args[-1]))
+    if len(captions) <= 1:
+        _, _, caption_kind, caption = captions[0] if captions else (0, 0, kind, "")
+        yield Block(caption_kind, raw, caption=caption)
+        return
+
+    # A minipage can give adjacent captions different positions relative to their content.
+    minipages, openings = [], []
+    for match in MINIPAGE.finditer(raw):
+        if match[1] == "begin":
+            openings.append(match.start())
+        elif openings:
+            minipages.append((openings.pop(), match.end()))
+    bounds = [next(((a, b) for a, b in minipages if a <= start < b), (0, len(raw)))
+              for start, _, _, _ in captions]
+    content = list(FLOAT_CONTENT.finditer(raw))
+    labels = list(calls(raw, {"label"}))
+    start = bounds[0][0]
+    for i, (position, after, caption_kind, caption) in enumerate(captions):
+        _, right = bounds[i]
+        end = right
+        if i + 1 < len(captions):
+            following, _, next_kind, _ = captions[i + 1]
+            next_left, _ = bounds[i + 1]
+            if bounds[i + 1] != bounds[i]:
+                end = min(max(next_left, after), right, following)
+            else:
+                end = following
+                assets = [m for m in content if after <= m.start() < following]
+                trailing = any(start <= m.start() < position for m in content)
+                last_label = max((label_end for _, _, _, label_start, label_end in labels
+                                  if after <= label_start < following), default=after)
+                for asset in assets:
+                    asset_kind = "figure" if asset[0].startswith(r"\includegraphics") else "table"
+                    if asset.start() >= last_label and asset_kind == next_kind and (
+                        trailing or caption_kind != next_kind
+                    ):
+                        end = asset.start()
+                        break
+        yield Block(caption_kind, raw[start:end], caption=caption)
+        if i + 1 < len(captions):
+            start = max(end, bounds[i + 1][0])
+
+
+FLOAT_DIRECTIVE = re.compile(r"\\(counterwithin|numberwithin|setcounter|renewcommand)(\*)?(?![A-Za-z@])")
+
+
+def float_directive(source, match):
+    command = match[1]
+    target, end = group(source, match.end())
+    target = (target or "").strip()
+    if command == "renewcommand" and target in {r"\thefigure", r"\thetable"}:
+        kind = target[4:]
+    elif command != "renewcommand" and target in FLOAT_ENVS:
+        kind = target
+    else:
+        return None, end
+    value, end = group(source, end)
+    if value is None:
+        return None, end
+    value = value.strip()
+    if command in {"numberwithin", "counterwithin"} and value != "section":
+        return None, end
+    if command == "setcounter" and not re.fullmatch(r"[+-]?\d+", value):
+        return None, end
+    return Block("float-directive", value, options=(command, kind, bool(match[2]))), end
 
 
 EVENTS = re.compile(
-    r"\\(section|subsection|subsubsection|paragraph|keywords|appendix|bibliography|printbibliography|begin)(\*)?(?![A-Za-z@])|"
+    r"\\(section|subsection|subsubsection|paragraph|keywords|appendix|bibliography|printbibliography|begin|"
+    r"counterwithin|numberwithin|setcounter|renewcommand)(\*)?(?![A-Za-z@])|"
     r"\\\[|(?<!\\)\$\$"
 )
 
@@ -388,6 +624,10 @@ def block_events(source):
             block, end = Block("equation", source[search:end], options=(True, "displaymath")), end + len(close)
         elif command == "appendix":
             block, end = Block("appendix", ""), search
+        elif command in {"counterwithin", "numberwithin", "setcounter", "renewcommand"}:
+            block, end = float_directive(source, match)
+            if block is None:
+                continue
         elif command in {"bibliography", "printbibliography"}:
             _, args, end = arguments(source, search, int(command == "bibliography"))
             if command == "bibliography" and not args:
@@ -400,11 +640,15 @@ def block_events(source):
             text = args[0]
             if command == "begin":
                 kind = text.rstrip("*")
-                if kind not in MATH_ENVS | FLOAT_ENVS | {
+                if kind not in MATH_ENVS | FLOAT_ENVS | WRAP_FLOATS.keys() | {
                     "thebibliography", "abstract", "keywords", "IEEEkeywords", "itemize", "enumerate", "ack", "acknowledgments"
                 }:
                     continue
-                options, _, start = arguments(source, start, 0, 1)
+                if kind in WRAP_FLOATS:
+                    _, _, start = arguments(source, start, 1, 1)
+                    _, _, start = arguments(source, start, 1, 1)
+                else:
+                    _, _, start = arguments(source, start, 0, 1)
                 raw, end = environment(source, text, start)
                 if kind in MATH_ENVS:
                     block = Block("equation", raw, options=(text.endswith("*") or kind == "displaymath", kind))
@@ -426,7 +670,10 @@ def block_events(source):
                 block.labels = tuple(labels)
         if match.start() > cursor:
             yield Block("prose", source[cursor:match.start()])
-        yield block
+        if block.kind in FLOAT_ENVS | WRAP_FLOATS.keys():
+            yield from float_blocks(WRAP_FLOATS.get(block.kind, block.kind), block.raw)
+        else:
+            yield block
         search = cursor = end
     if cursor < len(source):
         yield Block("prose", source[cursor:])
@@ -495,7 +742,7 @@ class Parser:
             self.graphic_dirs.append(self.root / value.strip())
         refs = {}
         if bbl:
-            refs.update((key, (label, text)) for key, label, text in bibitems(read_source(bbl)))
+            refs.update((key, (label, text)) for key, label, text in bibitems(load_source(bbl)))
         for key, label, text in bibitems(self.body):
             refs.setdefault(key, (label, text))
         compiled_keys = list(refs)
@@ -536,23 +783,19 @@ class Parser:
                 continue
             if name in self.math_macros:
                 replacement = self.math_macros[name]
-                arity = int("#1" in replacement)
-                defaults = []
-            elif name in self.macros:
-                arity, defaults, replacement = self.macros[name]
+                arity = max((int(m[1]) for m in PARAMETER.finditer(replacement)), default=0)
+                macro = (arity, [], replacement)
+            elif name in self.macros and name not in CHARS.keys() | STYLES.keys() | UNWRAP.keys() | {"frac"}:
+                macro = self.macros[name]
             else:
                 output.append(match[0])
                 continue
-            opts, args, end = arguments(source, pos, arity if not defaults else 0, int(bool(defaults)))
-            if defaults:
-                args = [opts[0] if opts else defaults[0]]
-            if len(args) < arity:
+            replacement, end = expand_macro(source, pos, macro)
+            if replacement is None:
                 output.append(match[0])
                 continue
-            if args:
-                replacement = replacement.replace("#1", args[0])
             output.append(self.math(replacement, depth + 1))
-            if arity == 0 and re.search(r"\\[A-Za-z]+$", replacement) and re.match(r"\s+[A-Za-z]", source[pos:]):
+            if macro[0] == 0 and re.search(r"\\[A-Za-z]+$", replacement) and re.match(r"\s+[A-Za-z]", source[pos:]):
                 output.append("{}")
             pos = end
         output.append(source[pos:])
@@ -623,8 +866,11 @@ class Parser:
         while pos < len(source):
             char = source[pos]
             if char == "{":
-                value, pos = group(source, pos)
+                value, pos = group(source, pos, tolerant=True)
                 output.append(render(value))
+                continue
+            if char == "}":
+                pos += 1
                 continue
             if char == "$" or source.startswith(r"\(", pos):
                 opening = 1 if char == "$" else 2
@@ -638,7 +884,7 @@ class Parser:
             command = COMMAND.match(source, pos)
             if not command:
                 stop = pos + 1
-                while stop < len(source) and source[stop] not in ("\\", "$", "{"):
+                while stop < len(source) and source[stop] not in ("\\", "$", "{", "}"):
                     stop += 1
                 text = source[pos:stop].replace("~", "\u00a0").replace("\x60\x60", "“").replace("''", "”")
                 text = text.replace("---", "—").replace("--", "–")
@@ -649,8 +895,14 @@ class Parser:
             pos = command.end()
             if len(name) > 1 and source[pos:pos + 1] == "*":
                 pos += 1
+            if name in REGISTER_NAMES and (assignment := REGISTER.match(source, pos)):
+                pos = skip_space(source, assignment.end())
+                continue
+            if name == "ignorespaces":
+                pos = skip_space(source, pos)
+                continue
             if name in ACCENTS:
-                value, end = group(source, pos)
+                value, end = group(source, pos, tolerant=True)
                 if value is None and end < len(source) and source[end].isalpha():
                     value, end = source[end], end + 1
                 if value:
@@ -669,11 +921,9 @@ class Parser:
                     output.append(html.escape(source[pos + 1:end]))
                     pos = end + 1
                 continue
-            if name in self.drop or name in self.unwrap or name in STYLES or name in CITES | REFS | {
-                "footnote", "footnotetext", "thanks", "nicefrac", "frac", "begin", "end"
-            }:
+            if name in INLINE_BUILTINS or name in self.drop or name in self.unwrap:
                 count = self.drop.get(name, self.unwrap.get(name, 2 if name in {"frac", "nicefrac"} else 1))
-                options, args, pos = arguments(source, pos, count)
+                options, args, pos = arguments(source, pos, count, tolerant=True)
                 if name in self.drop or name in {"begin", "end"} or len(args) != count:
                     continue
                 if name in STYLES:
@@ -694,13 +944,19 @@ class Parser:
                     output.append(render(args[-1]) if args else "")
                 continue
             if name in self.macros:
-                arity, defaults, replacement = self.macros[name]
-                options, args, end = arguments(source, pos, arity if not defaults else 0, int(bool(defaults)))
-                if defaults:
-                    args = [options[0] if options else defaults[0]]
-                if len(args) == arity:
-                    output.append(render(replacement.replace("#1", args[0]) if args else replacement))
-                    pos = end if arity else skip_space(source, end)
+                macro = self.macros[name]
+                replacement, end = expand_macro(source, pos, macro, tolerant=True)
+                if replacement is not None:
+                    if replacement.strip() == r"\ignorespaces":
+                        pos = skip_space(source, end)
+                    else:
+                        cooked = render(replacement)
+                        if cooked and replacement[:1].isspace():
+                            cooked = " " + cooked
+                        if cooked and replacement[-1:].isspace():
+                            cooked += " "
+                        output.append(cooked)
+                        pos = end if macro[0] else skip_space(source, end)
                 continue
             # An unfamiliar formatting macro's braced arguments remain as prose.
         return SPACE.sub(" ", "".join(output)).strip()
@@ -744,17 +1000,36 @@ class Parser:
         if numbering == "auto" and re.search(r"\\(?:Roman|roman)\s*\{section\}", self.preamble):
             use_roman = True
         counters = [0, 0, 0]
-        floats, ids = Counter(), Counter()
+        floats, ids, used_ids = Counter(), Counter(), set()
+        within_section, float_formats = set(), {}
         appendix = False
-        for block in blocks:
+        root = ""
+        preamble_directives = [block for match in FLOAT_DIRECTIVE.finditer(self.preamble)
+                               if (block := float_directive(self.preamble, match)[0]) is not None]
+        for block in (*preamble_directives, *blocks):
             kind = block.kind
+            if kind == "float-directive":
+                command, target, starred = block.options
+                if command in {"counterwithin", "numberwithin"}:
+                    within_section.add(target)
+                    if not starred:
+                        float_formats[target] = rf"\thesection.\arabic{{{target}}}"
+                elif command == "setcounter":
+                    floats[target] = int(block.raw)
+                else:
+                    float_formats[target] = block.raw
+                continue
             if kind == "appendix":
                 appendix = True
+                root = ""
                 counters[:] = [0, 0, 0]
                 continue
             if kind in HEADING:
                 level = HEADING[kind]
                 if not block.options[0]:
+                    if level == 0:
+                        for target in within_section:
+                            floats[target] = 0
                     counters[level] += 1
                     counters[level + 1:] = [0] * (2 - level)
                     root = chr(64 + counters[0]) if appendix and 0 < counters[0] < 27 else (
@@ -769,6 +1044,14 @@ class Parser:
                 floats[kind] += 1
                 value = floats[kind]
                 block.number = roman(value) if ieee and kind == "table" else str(value)
+                if template := float_formats.get(kind):
+                    formats = {"arabic": str, "Roman": roman, "roman": lambda n: roman(n).lower(),
+                               "Alph": lambda n: chr(64 + n), "alph": lambda n: chr(96 + n)}
+                    number = re.sub(r"\\thesection\b\s*", lambda _: root, template)
+                    number = re.sub(r"\\(arabic|Roman|roman|Alph|alph)\s*\{" + kind + r"\}",
+                                    lambda m: formats[m[1]](value), number)
+                    if re.fullmatch(r"[A-Za-z0-9]+(?:[.\-][A-Za-z0-9]+)*", number.strip()):
+                        block.number = number.strip()
                 block.id = f"{kind}-{block.number}"
             elif kind == "equation":
                 starred, env = block.options
@@ -793,6 +1076,10 @@ class Parser:
             ids[base] += 1
             if ids[base] > 1:
                 block.id = f"{base}-{ids[base]}"
+            while block.id in used_ids:
+                ids[base] += 1
+                block.id = f"{base}-{ids[base]}"
+            used_ids.add(block.id)
             label_values = block.labels
             if kind in FLOAT_ENVS | {"equation"}:
                 label_values = tuple(args[0] for _, _, args, _, _ in calls(block.raw, {"label"}))
@@ -1006,7 +1293,7 @@ class Parser:
                     output.append(references_block)
                     has_references_block = True
                 continue
-            if kind == "appendix":
+            if kind in {"appendix", "float-directive"}:
                 continue
             if kind == "paragraph":
                 pending = "<strong>" + self.inline(raw) + "</strong>"
@@ -1043,7 +1330,7 @@ class Parser:
                 fields = {"items": items, "ordered": block.options[0]}
             elif kind in FLOAT_ENVS:
                 fields = {"number": block.number, "anchor": block.anchor,
-                          "caption": self.inline(first_call(raw, "caption"))}
+                          "caption": self.inline(block.caption)}
                 if kind == "figure":
                     images = [asset for _, options, (name,), _, _ in calls(raw, {"includegraphics"})
                               if (asset := self.figure_asset(name, options[0] if options else ""))]
@@ -1184,7 +1471,8 @@ def build(config):
     tex = config.get("tex")
     if not tex:
         raise ValueError("Set tex in paper.config.json or supply --tex")
-    source = read_source(tex)
+    reserved = configured_macros(config.get("unwrap_macros", {})) | configured_macros(config.get("drop_macros", {}))
+    source = load_source(tex, reserved)
     bbl = config["bbl"] or (tex.with_suffix(".bbl") if tex.with_suffix(".bbl").is_file() else None)
     aux = config["aux"] or (tex.with_suffix(".aux") if tex.with_suffix(".aux").is_file() else None)
     bib = config["bib"]

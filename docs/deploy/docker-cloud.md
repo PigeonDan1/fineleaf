@@ -11,7 +11,7 @@ python3 src/cli/fineleaf.py build
 docker compose up -d --build
 ```
 
-The `compose` setup mounts `./data` for persistent SQLite storage (`/app/data/fineleaf.db`) and `./public/figures` for paper images.
+The `compose` setup mounts the named Docker volume `fineleaf-data` at `/app/data` for persistent SQLite storage (`/app/data/fineleaf.db`). Parsed `public/paper_data.json` and `public/figures/` are baked into the image at build time or updated afterward via CLI (`push-paper`/`push-pdf`).
 
 ## 2. Google Cloud Run (Gemini Cloud)
 

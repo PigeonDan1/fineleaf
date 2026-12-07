@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from difflib import SequenceMatcher
 from html import unescape
 import json
+import math
 from pathlib import Path
 import re
 import statistics
@@ -50,13 +51,17 @@ def formula(source):
     return re.sub(r"\\([a-zA-Z]+)", replace, source)
 
 
+def normalized_markup(markup):
+    return normalize(re.sub(r"\$([^$]+)\$", lambda m: formula(m[1]), plain(markup)))
+
+
 def block_text(block):
     if block["type"] == "equation":
         return normalize(formula(block["latex"]))
     if block["type"] == "references":
         return "references"
     markup = block.get("html") or block.get("title") or " ".join(block.get("items", []))
-    return normalize(re.sub(r"\$([^$]+)\$", lambda m: formula(m[1]), plain(markup)))
+    return normalized_markup(markup)
 
 
 @dataclass
@@ -132,17 +137,17 @@ def visual_order(lines, width, columns):
     return ordered
 
 
-CAPTION = re.compile(r"^\s*(fig(?:ure)?\.?|table)\s*([0-9]+(?:\.[0-9]+)*|[IVXLCDM]+)\b\s*[:.\-–—]?\s*(.*)",
+CAPTION = re.compile(r"^\s*(fig(?:ure)?\.?|table)\s*((?:[A-Z][.-]?)?[0-9]+(?:\.[0-9]+)*|[IVXLCDM]+)\b\s*[:.\-–—]?\s*(.*)",
                      re.IGNORECASE)
 ROMAN = dict(zip("IVXLCDM", (1, 5, 10, 50, 100, 500, 1000)))
 
 
 def number_key(text):
-    upper = str(text).upper()
+    upper = str(text).strip().upper()
     if upper and all(c in ROMAN for c in upper):
         nums = [ROMAN[c] for c in upper]
         return str(sum(-n if i + 1 < len(nums) and n < nums[i + 1] else n for i, n in enumerate(nums)))
-    return upper
+    return re.sub(r"^([A-Z])[.-](?=\d)", r"\1", upper)
 
 
 def center(rect):
@@ -151,23 +156,42 @@ def center(rect):
 
 def caption_box(lines, line, caption_text, caption_index):
     box = fitz.Rect(line.rect)
-    caption = CAPTION.match(line.text)
-    match_text = normalize(caption[3])
-    remaining = caption_text[len(match_text):] if caption_text.startswith(match_text) else ""
+    remaining = caption_text
+
+    def consume(text):
+        nonlocal remaining
+        text = normalize(text)
+        if not text:
+            return False
+        if remaining.startswith(text):
+            remaining = remaining[len(text):]
+            return True
+        # PDF extraction can reorder subscripts and symbols within a caption line.
+        matches = SequenceMatcher(None, text, remaining[:len(text) + 12], autojunk=False).get_matching_blocks()
+        if matches[0].b > 12 or sum(match.size for match in matches) < len(text) * 0.75:
+            return False
+        last = matches[-2]
+        remaining = remaining[last.b + last.size:]
+        return True
+
+    consume(CAPTION.match(line.text)[3])
+    baseline, row_right = line.baseline, line.rect.x1
     for next_line in lines[caption_index + 1:]:
         if not remaining:
             break
         r = next_line.rect
         if r.y0 > box.y1 + 10:
             break
-        if next_line.baseline <= line.baseline + 2 or r.x0 < box.x0 - 8:
+        same_row = abs(next_line.baseline - baseline) < 2.5
+        if same_row:
+            if not -3 <= r.x0 - row_right <= 8:
+                continue
+        elif abs(r.x0 - line.rect.x0) > 10:
             continue
-        text = normalize(next_line.text)
-        prefix = text[:min(14, len(text))]
-        if not prefix or not remaining.startswith(prefix):
-            break
+        if CAPTION.match(next_line.text) or not consume(next_line.text):
+            continue
         box |= r
-        remaining = remaining[len(text):]
+        baseline, row_right = next_line.baseline, r.x1
     return box
 
 
@@ -183,11 +207,10 @@ def horizontal_match(a, b, slack=20):
 
 
 def table_box(page, caption, drawings, lines, table_html):
-    cells = {normalize(plain(x)) for x in re.findall(r"<t[dh]\b[^>]*>(.*?)</t[dh]>", table_html, re.S)}
+    cells = {normalized_markup(x) for x in re.findall(r"<t[dh]\b[^>]*>(.*?)</t[dh]>", table_html, re.S)}
     cells.discard("")
     expected_rows = table_html.count("<tr")
-    labels = [l.baseline for l in lines if CAPTION.match(l.text) and horizontal_match(l.rect, caption, 0)
-              and not caption.intersects(l.rect)]
+    labels = [l for l in lines if CAPTION.match(l.text) and not caption.intersects(l.rect)]
     width = page.rect.width
     rules = sorted((d["rect"] for d in drawings if d["rect"].width > width * 0.10 and
                     d["rect"].height < 3 and horizontal_match(d["rect"], caption, 0)),
@@ -205,7 +228,8 @@ def table_box(page, caption, drawings, lines, table_html):
                 distance = direction * (last.y0 - first.y0)
                 if distance < 7 or distance > page.rect.height * 0.68:
                     continue
-                if any(min(caption.y0, last.y0) < y < max(caption.y1, last.y1) for y in labels):
+                if any(min(caption.y0, last.y0) < label.baseline < max(caption.y1, last.y1)
+                       and horizontal_match(first, label.rect, 0) for label in labels):
                     continue
                 if abs(first.x0 - last.x0) > 8 or abs(first.x1 - last.x1) > 8:
                     continue
@@ -216,15 +240,17 @@ def table_box(page, caption, drawings, lines, table_html):
                 if not inside:
                     continue
                 matching = sum(normalize(l.text) in cells for l in inside)
-                row_count = len({round(l.baseline / 4) for l in inside})
+                baselines = sorted(l.baseline for l in inside)
+                row_count = 1 + sum(b - a > 2.5 for a, b in zip(baselines, baselines[1:]))
                 if matching == 0 and (not cells or row_count < 2 or distance > 90):
                     continue
                 paragraphs = sum(l.rect.width > box.width * 0.72 and len(normalize(l.text)) > 55 and
                                  normalize(l.text) not in cells for l in inside)
                 grouped_rules = sum(box.y0 <= r.y0 <= box.y1 and abs(r.x0 - first.x0) <= 8 and
                                     abs(r.x1 - first.x1) <= 8 for r in side)
-                score = (matching * 0.15 + min(row_count, expected_rows or 12) * 0.22 +
-                         grouped_rules * 0.4 - paragraphs * 2 - abs(gap) / 18 - distance / 1000)
+                rows = min(row_count, 12) if not expected_rows else expected_rows - abs(row_count - expected_rows)
+                score = (matching * 0.15 + rows * 0.22 + grouped_rules * 0.4 - paragraphs * 2
+                         - abs(gap) / 18 - distance / 1000)
                 candidates.append((score, box))
     if candidates:
         return max(candidates, key=lambda pair: pair[0])[1] | caption
@@ -240,13 +266,28 @@ def figure_box(page, caption, drawings, lines, block):
     images = [fitz.Rect(image["bbox"]) for image in page.get_image_info()]
     clips = [d["scissor"] for d in page.get_drawings(extended=True) if d["type"] == "clip"]
     shapes = [d["rect"] for d in drawings if d["rect"].width > width * 0.12]
+    assets = block.get("images", [block])
+    expected = len(assets)
+    image_width, image_height = assets[0].get("width"), assets[0].get("height")
+    aspect = image_width / image_height if expected == 1 and image_width and image_height else None
     candidates = [r for r in images + clips + shapes if r.width >= width * 0.06 and r.height >= 18 and
-                  r.width < width * 0.97 and r.height < height * 0.87 and horizontal_match(r, caption)]
+                  r.width < width * 0.97 and r.height < height * 0.87]
+
+    def aspect_error(rect):
+        return abs(math.log(rect.width / rect.height / aspect)) if aspect else 0
+
     def gap(rect):
-        if rect.y1 <= caption.y0 + 2:
-            return caption.y0 - rect.y1
-        if rect.y0 >= caption.y1 - 2:
-            return rect.y0 - caption.y1
+        if horizontal_match(rect, caption):
+            if rect.y1 <= caption.y0 + 2:
+                return caption.y0 - rect.y1
+            if rect.y0 >= caption.y1 - 2:
+                return rect.y0 - caption.y1
+        # A wrapped caption may run alongside a single piece of artwork.
+        overlap = min(rect.y1, caption.y1) - max(rect.y0, caption.y0)
+        side_gap = max(rect.x0 - caption.x1, caption.x0 - rect.x1)
+        if aspect and aspect_error(rect) < 0.25 and overlap >= min(rect.height, caption.height) * 0.65:
+            if 0 <= side_gap <= 35:
+                return side_gap + 10
         return float("inf")
 
     candidates = sorted(candidates, key=lambda r: r.get_area(), reverse=True)
@@ -257,10 +298,10 @@ def figure_box(page, caption, drawings, lines, block):
     near = [r for r in outer if gap(r) < 55]
     if not near:
         return None
-    expected = len(block.get("images", [block]))
-    first = min(near, key=lambda r: gap(r) - 8 * r.width / width)
+    first = min(near, key=lambda r: gap(r) - 8 * r.width / width + 32 * min(2, aspect_error(r)))
     chosen = [first]
-    same_side = [r for r in outer if (r.y1 < caption.y0 + 2) == (first.y1 < caption.y0 + 2)]
+    same_side = [r for r in outer if horizontal_match(r, caption) and
+                 (r.y1 < caption.y0 + 2) == (first.y1 < caption.y0 + 2)]
     for candidate in sorted(same_side, key=lambda r: (gap(r), -r.get_area())):
         if candidate == first or len(chosen) >= expected:
             continue
@@ -279,7 +320,7 @@ def figure_box(page, caption, drawings, lines, block):
 
 def locate_float(doc, pages, block, drawings_by_page):
     kind, number = block["type"], number_key(block.get("number", ""))
-    source = normalize(re.sub(r"\$([^$]+)\$", lambda m: formula(m[1]), plain(block.get("caption", ""))))
+    source = normalized_markup(block.get("caption", ""))
     options = []
     for page_lines in pages:
         lines = sorted(page_lines, key=lambda line: (line.baseline, line.rect.x0))
@@ -294,7 +335,9 @@ def locate_float(doc, pages, block, drawings_by_page):
             options.append((score, lines, i, line))
     for _, lines, i, line in sorted(options, key=lambda x: x[0], reverse=True):
         page = doc[line.page]
-        drawings = drawings_by_page.setdefault(line.page, page.get_drawings())
+        if line.page not in drawings_by_page:
+            drawings_by_page[line.page] = page.get_drawings()
+        drawings = drawings_by_page[line.page]
         caption = caption_box(lines, line, source, i)
         if kind == "table":
             box = table_box(page, caption, drawings, lines, block.get("html", ""))

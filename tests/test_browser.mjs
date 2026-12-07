@@ -552,9 +552,10 @@ try {
   if (verifyDir) await mkdir(verifyDir, {recursive:true});
   assert.equal(seed.comments.length, 5);
   const seededAccepted = seed.comments.filter(comment => comment.status === 'accepted');
-  assert.equal(seededAccepted.length, 1);
-  const [abstract] = seededAccepted;
-  assert.equal(abstract.id, 'd-abs-1');
+  assert.deepEqual(seededAccepted.map(comment => comment.id), ['d-abs-1', 'd-attn-1']);
+  const [abstract, attention] = seededAccepted;
+  assert.equal(attention.acceptedSource, 'r-attn-3');
+  assert.equal(attention.acceptedBy, 'Bob');
   assert.equal(abstract.acceptedSource, 'r-abs-opt1');
   assert.deepEqual(abstract.replies.map(reply => [reply.id, reply.author.name]), [
     ['r-abs-pushback', 'Alice'], ['r-abs-opt1', 'Codex'], ['r-abs-opt2', 'Codex'],
@@ -705,8 +706,14 @@ try {
       await visible(page, '#pdf-pages canvas');
       await visible(page, '#pdf-pages .pdf-highlight');
       await countIs(page, '.comment-card', seed.comments.length);
-      await countIs(page, accepted, 1);
+      await countIs(page, '#demo-attribution', 0);
+      await countIs(page, accepted, 2);
       await visible(page, accepted + '[data-comment-id="d-abs-1"]');
+      const acceptedAttention = accepted + '[data-comment-id="d-attn-1"]';
+      await visible(page, acceptedAttention);
+      await visible(page, acceptedAttention + ' .katex');
+      await countIs(page, acceptedAttention + ' .katex-error', 0);
+      await visible(page, '.comment-card[data-comment-id="d-attn-1"].is-accepted');
       await countIs(page, '.comment-card[data-comment-id="d-abs-1"] .reply-item', 3);
       await visible(page, '.comment-card[data-comment-id="d-abs-1"].is-accepted');
       await countIs(page, '#collaborators .collaborator', 2);
@@ -730,7 +737,7 @@ try {
       const proposal = equation.locator('[data-accept-source="r-eq-1"]');
       assert.equal((await proposal.innerText()).trim(), 'Accept & Preview');
       await proposal.click();
-      await countIs(page, accepted, 2);
+      await countIs(page, accepted, 3);
       await visible(page, '#eq-1 .paper-eq-body.ann-accepted .katex-display');
       await textIs(page, '#eq-1 .paper-eq-num', '(1)');
       if (verifyDir) {
@@ -739,7 +746,7 @@ try {
         await page.screenshot({path:join(verifyDir, 'display-eq-accepted.png')});
       }
       await equation.getByRole('button', {name:'Undo', exact:true}).click();
-      await countIs(page, accepted, 1);
+      await countIs(page, accepted, 2);
       await countIs(page, '#eq-1 .paper-eq-body.ann-accepted', 0);
       await textIs(page, '#eq-1 .paper-eq-num', '(1)');
       assert.equal(await equationBody.innerHTML(), original);
@@ -765,7 +772,7 @@ try {
       await page.locator('#demo-reset-btn').click();
       await textIs(page, '#toast', 'Demo restored');
       await countIs(page, '.comment-card', 5);
-      await countIs(page, accepted, 1);
+      await countIs(page, accepted, 2);
       const state = await readDemoState(page);
       assert.deepEqual(state.comments, seed.comments);
       assert.deepEqual(state.history, seed.history || []);
@@ -773,7 +780,7 @@ try {
       assert.equal(state.seedHash, seedHash);
       await noOverflow(page, workspace);
     }, {viewport:{width:1440, height:900}, permissions:['clipboard-read','clipboard-write'], locale:'zh-CN'});
-    console.log('PASS static /fineleaf/demo/ 1440×900: 4 panes, canvas and highlights, 5 anchored threads, 1 seeded acceptance, display equation accept and undo, footnote, persistence, export, reset');
+    console.log('PASS static /fineleaf/demo/ 1440×900: 4 panes, canvas and highlights, 5 anchored threads, 2 seeded acceptances, display equation accept and undo, footnote, persistence, export, reset');
 
     if (verifyDir) await capturePaperChecks(start + 'demo/', verifyDir);
 

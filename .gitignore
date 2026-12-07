@@ -8,8 +8,16 @@ data/*.sqlite-*
 data/live_pull.json
 data/comments.json
 data/audit_log.jsonl
+data/pdf_map.json
 paper.config.json
-!.paper.config.example.json
+!paper.config.example.json
+public/paper_data.json
+public/pdf_map.json
+public/figures/
+public/seed_comments.json
+wrangler.toml
+.openai/hosting.json
+demo/source
 dist/
 __pycache__/
 *.pyc

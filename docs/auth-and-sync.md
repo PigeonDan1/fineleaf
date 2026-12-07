@@ -29,8 +29,8 @@ Configure `AUTH_MODE` in `.env` (local/Docker) or Worker secrets (Cloudflare/Cha
   ```bash
   python3 src/cli/fineleaf.py user list
   python3 src/cli/fineleaf.py user add --username alice --email alice@lab.edu --role reviewer
-  python3 src/cli/fineleaf.py user passwd --username alice
-  python3 src/cli/fineleaf.py user delete --username alice
+  python3 src/cli/fineleaf.py user passwd alice
+  python3 src/cli/fineleaf.py user delete alice
   ```
 
 ---
@@ -51,14 +51,14 @@ Fineleaf stores everything (paper JSON, active & archived threads, replies, audi
 ### Export a Full Portable Snapshot
 ```bash
 FINELEAF_URL=https://your-site.workers.dev \
-FINELEAF_SYNC_KEY=... \
+SYNC_API_KEY=... \
 python3 src/cli/fineleaf.py db-export backup-2026-12-06.json
 ```
 
 ### Restore or Migrate to Another Environment (e.g., Local SQLite → Cloudflare D1, or Cloud → Local Backup)
 ```bash
 FINELEAF_URL=http://localhost:3456 \
-FINELEAF_SYNC_KEY=... \
+SYNC_API_KEY=... \
 python3 src/cli/fineleaf.py db-import backup-2026-12-06.json
 ```
 

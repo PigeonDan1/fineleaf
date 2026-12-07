@@ -54,7 +54,7 @@ Typography:
      - `#collaborators`: Stacked overlapping 25px circular initials showing **other currently online collaborators** (never yourself); hover shows full name.
      - `#user-pill`: Current user avatar + display name + quick action (`Switch / Sign out` or `Edit name` in `none` mode).
 2. **Optional Demo Ribbon (`34px` slim bar, visible only when `window.FINELEAF_DEMO === true`)**:
-   - Left: `DEMO` badge + `{title} · Changes are saved in this browser`.
+   - Left: `DEMO` badge.
    - Right: `← Overview` link (`../`), `Reset Demo` button, and `GitHub` link.
 3. **Resizers & Overlay Scrollbars**:
    - Overleaf-style `7px` draggable splitters between visible panes (double-click or `Home` resets defaults).

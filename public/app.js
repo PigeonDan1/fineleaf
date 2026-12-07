@@ -296,7 +296,6 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     document.title = title ? title + ' · Fineleaf' : 'Fineleaf';
     $('auth-paper-sub').textContent = title;
     $('auth-paper-sub').title = title;
-    if (demo) bindTranslation($('demo-attribution'), '', 'demoAttribution', {title});
   }
 
   async function enterWorkspace() {

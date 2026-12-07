@@ -121,16 +121,16 @@
       "title": "Tie scaling factor directly to unit-variance intuition",
       "comment": "Can we state why $\\frac{1}{\\sqrt{d_k}}$ fixes the magnitude growth right in this sentence rather than leaving $d_k$ variance scaling solely to Footnote 4?",
       "suggestion": "",
-      "status": "open",
-      "acceptedSource": null,
-      "acceptedBy": null,
-      "acceptedAt": null,
+      "status": "accepted",
+      "acceptedSource": "r-attn-3",
+      "acceptedBy": "Bob",
+      "acceptedAt": "2026-12-06T10:43:00Z",
       "author": {
         "type": "user",
         "name": "Bob"
       },
       "createdAt": "2026-12-06T10:36:00Z",
-      "updatedAt": "2026-12-06T10:42:00Z",
+      "updatedAt": "2026-12-06T10:43:00Z",
       "replies": [
         {
           "id": "r-attn-1",

@@ -9,7 +9,7 @@ from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src/cli"))
-from latex_parser import build, load_config, plain
+from latex_parser import build, group, load_config, plain
 
 try:
     import pymupdf
@@ -330,6 +330,180 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(paper["affiliation"], "A Research Institute")
         self.assertEqual([b["type"] for b in paper["blocks"]], ["abstract", "keywords", "section", "paragraph"])
         self.assertIn("group with a paragraph break", paper["blocks"][-1]["html"])
+
+    def test_newif_revision_macros_and_register_assignments(self):
+        self.write("switches.tex", r"\reviewtrue\reviewfalse")
+        paper, warnings = self.build(r"""
+            \newif\ifreview
+            \newif\ifextra
+            \input{switches}
+            \newcommand{\rev}[1]{\ifreview{\color{revcolor}#1}\else#1\fi}
+            \newcommand{\del}[1]{\ifreview{\color{delcolor}\sout{#1}}\else\ignorespaces\fi}
+            \newcommand{\res}[2]{#1{\scriptsize $\pm$#2}}
+            \newcommand{\pair}[2][default]{[#1: #2]}
+            \newcommand{\vect}[2]{\frac{#1}{#2}}
+            \newcommand{\emph}[1]{Wrong}
+            \newcommand{\literal}[2]{#1/#2}
+            \newcommand{\ninth}[9]{#9#1}
+            \begin{document}
+            \looseness=-1 \parskip=0pt plus 1pt minus 2pt \tolerance=1500
+            \widowpenalty=10000 \clubpenalty10000 \tabcolsep=.5em
+            \ifreview Outside \ifextra Hidden \else Also hidden\fi
+            \else\ifextra Hidden \else Visible\fi\fi
+            \del{Obsolete}\rev{ wording}: \res{12}{3}, \pair{value},
+            \pair[chosen]{value}, $\vect{p}{q}$ and \emph{emphasis}.
+            \literal{\$1\#2}{right}. \ninth{A}{B}{C}{D}{E}{F}{G}{H}{I}.
+            \ifextra Never printed \input{unused}\fi
+            \rev{\section*{Acknowledgments}
+            Supported by the institute.}
+            \reviewtrue
+            \ifreview Review enabled. \fi\del{Visible in review mode.}
+            \end{document}
+        """)
+        self.assertEqual(warnings, [])
+        prose = [b["html"] for b in paper["blocks"] if b["type"] == "paragraph"]
+        self.assertEqual(plain(prose[0]), r"Visible wording: 12$\pm$3, [default: value], "
+                         r"[chosen: value], $\frac{p}{q}$ and emphasis. $1#2/right. IA.")
+        self.assertIn("<em>emphasis</em>", prose[0])
+        heading, = [b for b in paper["blocks"] if b["type"] == "section"]
+        self.assertEqual(heading["plain_title"], "Acknowledgments")
+        self.assertEqual(plain(prose[1]), "Supported by the institute. Review enabled. Visible in review mode.")
+
+    def test_wrappers_across_display_and_bibliography_blocks(self):
+        for bibliography in (r"\bibliography{main}", r"\begin{thebibliography}{1}"
+                             r"\bibitem{sample} A reference.\end{thebibliography}"):
+            with self.subTest(bibliography=bibliography):
+                paper, warnings = self.build(r"""
+                    \begin{document}
+                    \noindent{\textbf{Before the equation
+                    \begin{equation} x=1 \end{equation}
+                    followed by prose with \{literal braces\}.}}
+
+                    A distinct paragraph.
+                    {\small
+                """ + bibliography + r"""}
+                    After the references.
+                    \end{document}
+                """)
+                self.assertEqual(warnings, [])
+                self.assertEqual([b["type"] for b in paper["blocks"]],
+                                 ["paragraph", "equation", "paragraph", "paragraph", "references", "paragraph"])
+                self.assertEqual([plain(b["html"]) for b in paper["blocks"] if b["type"] == "paragraph"],
+                                 ["Before the equation", "followed by prose with {literal braces}.",
+                                  "A distinct paragraph.", "After the references."])
+        with self.assertRaisesRegex(ValueError, "Unclosed LaTeX group"):
+            group("{broken", 0)
+
+    def test_wrapped_and_multi_caption_floats_with_appendix_counters(self):
+        for name in ("wrapped", "first", "second", "mixed", "appendix"):
+            (self.root / f"{name}.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" '
+                                                  'width="100" height="60"/>', encoding="utf-8")
+        paper, warnings = self.build(r"""
+            \begin{document}
+            \section{Main}
+            \begin{wrapfigure}[8]{r}[2pt]{.4\linewidth}
+              \includegraphics{wrapped.svg}
+              \caption{Wrapped figure}\label{fig:wrapped}
+            \end{wrapfigure}
+            \begin{wraptable}{l}{.3\linewidth}
+              \caption{Wrapped table}\label{tab:wrapped}
+              \begin{tabular}{l} Wrapped row \end{tabular}
+            \end{wraptable}
+            \begin{figure*}
+              \includegraphics{first.svg}
+              \caption{First plot}\label{fig:first}
+              \includegraphics{second.svg}
+              \caption{Second plot}\label{fig:second}
+            \end{figure*}
+            \begin{figure*}
+              \begin{minipage}{.32\linewidth}
+                \captionof{table}{Left table}\label{tab:left}
+                \begin{tabular}{l} Left row \end{tabular}
+              \end{minipage}
+              \begin{minipage}{.32\linewidth}
+                \includegraphics{mixed.svg}
+                \captionof{figure}{Middle figure}\label{fig:middle}
+              \end{minipage}
+              \begin{minipage}{.32\linewidth}
+                \captionof{table}{Right table}\label{tab:right}
+                \begin{tabular}{l} Right row \end{tabular}
+              \end{minipage}
+            \end{figure*}
+            \autoref{tab:left,fig:middle,tab:right,fig:first,fig:second}.
+
+            \appendix
+            \counterwithin{table}{section}
+            \numberwithin{figure}{section}
+            \renewcommand{\thetable}{\thesection\arabic{table}}
+            \section{First appendix}
+            \setcounter{table}{0}
+            \begin{table}\caption{First appendix table}\end{table}
+            \setcounter{table}{0}
+            \begin{table}\caption{Reset appendix table}\end{table}
+            \section{Second appendix}
+            \begin{table}\caption{Second appendix table}\end{table}
+            \begin{figure}
+              \includegraphics{appendix.svg}\caption{Appendix figure}
+            \end{figure}
+            \end{document}
+        """)
+        self.assertEqual(warnings, [])
+        floats = [b for b in paper["blocks"] if b["type"] in {"table", "figure"}]
+        self.assertEqual([(b["id"], b["number"], plain(b["caption"])) for b in floats], [
+            ("figure-1", "1", "Wrapped figure"), ("table-1", "1", "Wrapped table"),
+            ("figure-2", "2", "First plot"), ("figure-3", "3", "Second plot"),
+            ("table-2", "2", "Left table"), ("figure-4", "4", "Middle figure"), ("table-3", "3", "Right table"),
+            ("table-A1", "A1", "First appendix table"), ("table-A1-2", "A1", "Reset appendix table"),
+            ("table-B1", "B1", "Second appendix table"), ("figure-B.1", "B.1", "Appendix figure"),
+        ])
+        self.assertEqual([b["src"] for b in floats if b["type"] == "figure"],
+                         [f"figures/{name}.svg" for name in ("wrapped", "first", "second", "mixed", "appendix")])
+        self.assertTrue(all("images" not in b for b in floats))
+        self.assertEqual([plain(b["html"]) for b in floats if b.get("html")], ["Wrapped row", "Left row", "Right row"])
+        paragraph, = [b["html"] for b in paper["blocks"] if b["type"] == "paragraph"]
+        self.assertEqual(plain(paragraph), "Table 2, Figure 4, Table 3, Figure 2, Figure 3.")
+        self.assertIn('href="#figure-3"', paragraph)
+
+    @unittest.skipUnless(pymupdf, "PyMuPDF required")
+    def test_pdf_map_matches_appendix_floats_and_separates_neighboring_artwork(self):
+        with pymupdf.open() as doc:
+            page = doc.new_page(width=600, height=700)
+            # The wide plot is nearly as close as the true, tall plot.
+            page.draw_rect(pymupdf.Rect(70, 70, 200, 230))
+            page.draw_rect(pymupdf.Rect(70, 261, 530, 308))
+            page.insert_text((70, 246), "Figure B.1. Tall validation plot.", fontsize=10)
+            page.insert_text((70, 321), "Figure S1. Wide validation plot.", fontsize=10)
+            page.draw_rect(pymupdf.Rect(70, 348, 190, 483))
+            page.insert_text((207, 395), "Figure A-1. Wrapped validation plot.", fontsize=10)
+            page.insert_text((70, 520), "Table A1. Measurements from the validation", fontsize=10)
+            page.insert_text((330, 530), "An unrelated line in the right-hand column.", fontsize=10)
+            page.insert_text((70, 532), "run for models with different settings.", fontsize=10)
+            for y in (544, 581):
+                page.draw_line((70, y), (300, y))
+            for y, name, value in ((556, "Method", "Accuracy"), (572, "Baseline", "0.8")):
+                page.insert_text((73, y), name, fontsize=9)
+                page.insert_text((240, y), value, fontsize=9)
+            pdf = doc.tobytes()
+        paper = {"blocks": [
+            {"id": "figure-B1", "type": "figure", "number": "B1", "caption": "Tall validation plot.",
+             "width": 130, "height": 160},
+            {"id": "figure-S1", "type": "figure", "number": "S1", "caption": "Wide validation plot.",
+             "width": 460, "height": 47},
+            {"id": "figure-A1", "type": "figure", "number": "A1", "caption": "Wrapped validation plot.",
+             "width": 120, "height": 135},
+            {"id": "table-A1", "type": "table", "number": "A-1",
+             "caption": "Measurements from the validation run for models with different settings.",
+             "html": "<table><tr><th>Method</th><th>Accuracy</th></tr><tr><td>Baseline</td><td>0.8</td></tr></table>"},
+        ]}
+        mapping = build_map(pdf, paper)
+        self.assertEqual(mapping["unmatched"], [])
+        for ident, expected in (("figure-B1", 70), ("figure-S1", 261), ("figure-A1", 348), ("table-A1", None)):
+            rect = mapping["blocks"][ident]["regions"][0]["rect"]
+            if expected is not None:
+                self.assertAlmostEqual(rect[1] * 700, expected, places=3)
+            else:
+                self.assertAlmostEqual(rect[3] * 700, 581, places=3)
+                self.assertAlmostEqual(rect[2], 0.5, places=3)
 
     def test_circular_input_fails_with_a_path(self):
         self.write("include.tex", r"\input{main}")

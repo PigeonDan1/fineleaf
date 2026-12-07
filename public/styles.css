@@ -257,12 +257,6 @@ html, body {
   font-weight: 600;
   flex-shrink: 0;
 }
-.demo-ribbon-text {
-  color: #cbd5e1;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 .demo-ribbon-actions {
   display: flex;
   align-items: center;
@@ -1672,7 +1666,6 @@ mark.ann-mark.is-active,
   .user-pill { max-width: 100%; min-width: 0; }
   #user-name-label { display: none; }
   .toc-sidebar, .toc-backdrop { top: 64px; }
-  .demo-ribbon-text { display: none; }
 }
 
 .seg-btn .translated-label, .drawer-tab .translated-label, .mobile-fab .translated-label,
