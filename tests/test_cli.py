@@ -545,6 +545,42 @@ A complete first paragraph exercises publication through the combined command li
         self.assertFalse(pending.exists())
         self.assertEqual(self.read_api("/api/state")["lastFlush"]["status"], "failed")
 
+    def test_watch_keeps_the_workspace_locked_while_an_orphaned_runner_finishes(self):
+        self.start_watcher_workspace("codex")
+        release = self.root / "finish-orphan"
+        side_effect = self.root / "orphan reply.txt"
+        self.env.update(FAKE_WATCH_RELEASE=str(release), FAKE_SIDE_EFFECT=str(side_effect))
+        flush = self.queue_flush("Finish without a watcher")
+        process = subprocess.Popen([sys.executable, str(CLI), "watch", "--once"],
+                                   cwd=self.root, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(self.stop, process)
+        self.addCleanup(release.touch)
+        deadline = time.monotonic() + 5
+        while not self.events_path.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(self.events_path.exists())
+        process.kill()
+        process.communicate(timeout=5)
+
+        self.assertIn("already running", self.run_cli("watch", "--once", success=False).stderr)
+        self.assertEqual(self.read_api("/api/state")["activeFlush"]["id"], flush["id"])
+        self.assertFalse(side_effect.exists())
+        release.touch()
+
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                with watch.workspace_lock(self.watch_data().parent / "watch.lock"):
+                    break
+            except ValueError:
+                if time.monotonic() >= deadline:
+                    self.fail("The runner did not release the watcher lock")
+                time.sleep(0.02)
+        self.run_cli("watch", "--once")
+        self.assertEqual(side_effect.read_text().splitlines(), ["Sent one reply"])
+        self.assertEqual(len(self.runner_events()), 1)
+        self.assertEqual(self.read_api("/api/state")["lastFlush"]["status"], "failed")
+
     def test_watch_reports_a_resumed_run_that_started_work_without_replaying_it(self):
         self.start_watcher_workspace("codex")
         self.queue_flush("Start a Codex session")

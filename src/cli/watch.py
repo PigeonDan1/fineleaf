@@ -190,7 +190,7 @@ def parse_result(runner, exit_status, stdout, stderr, session):
     return outcome
 
 
-def execute(runner, argv, prompt, substitutions, cwd=None):
+def execute(runner, argv, prompt, substitutions, cwd=None, lock_fd=None):
     session = substitutions["session_id"]
     env = None
     if runner == "codex":
@@ -218,7 +218,8 @@ def execute(runner, argv, prompt, substitutions, cwd=None):
         try:
             process = subprocess.run(command, input=stdin, stdin=None if stdin is not None else subprocess.DEVNULL,
                                      stdout=output, stderr=diagnostics, encoding="utf-8", errors="replace",
-                                     timeout=None, shell=False, start_new_session=True, env=env, cwd=cwd)
+                                     timeout=None, shell=False, start_new_session=True, env=env, cwd=cwd,
+                                     pass_fds=() if lock_fd is None else (lock_fd,))
         except OSError:
             return Result(127, summary="The local runner could not be started.")
         output.seek(0)
@@ -291,7 +292,7 @@ def workspace_lock(path):
             flock(fd, LOCK_EX | LOCK_NB)
         except BlockingIOError:
             raise ValueError("A watcher is already running in this paper directory") from None
-        yield
+        yield fd
     finally:
         os.close(fd)
 
@@ -309,6 +310,7 @@ class Watcher:
         self.memory = self.data / "watch_memory.md"
         self.pending = self.data / "watch_pending.json"
         self.lock = self.data.parent / "watch.lock"
+        self.lock_fd = None
         self.pull = (config.parent / args.pull_out.expanduser()).resolve()
         if self.pull == self.data.parent or self.data.parent in self.pull.parents:
             raise ValueError("--pull-out must be separate from watcher state")
@@ -368,8 +370,9 @@ class Watcher:
         with TemporaryDirectory(prefix="fineleaf-watch-") as folder:
             substitutions = {"prompt_file": str(Path(folder) / "prompt.txt"), "pull_file": str(self.pull),
                              "flush_id": flush["id"], "session_id": session or "", "memory_file": str(self.memory)}
+            # The runner keeps the directory locked even if the watcher dies.
             return execute(self.args.runner, self.argv, self.prompt(flush, bool(session), memory), substitutions,
-                           self.config.parent)
+                           cwd=self.config.parent, lock_fd=self.lock_fd)
 
     def process(self, flush, pending):
         session, turns = None, 0
@@ -464,7 +467,7 @@ def run(args, client, config, protocol):
 
     previous = {sig: signal.signal(sig, stop) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
-        with workspace_lock(watcher.lock):
+        with workspace_lock(watcher.lock) as watcher.lock_fd:
             watcher.loop()
     except (OSError, ValueError, HTTPException) as error:
         if not (watcher.stop.is_set() and transient(error)):

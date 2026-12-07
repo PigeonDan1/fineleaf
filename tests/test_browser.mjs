@@ -508,14 +508,13 @@ async function checkPdfToolbar(page) {
   assert.equal(await scrollbar.getAttribute('aria-disabled'), 'true');
   await lock.click();
   assert.equal(await lock.getAttribute('aria-pressed'), 'false');
-  const equation = page.locator('#toc-nav a[href="#subsubsec-3.2.1"]');
   async function showEquation() {
-    await equation.click();
     await page.locator('#eq-1').evaluate(el => {
       const text = document.querySelector('#paper-stage');
       const rect = el.getBoundingClientRect();
       text.dispatchEvent(new WheelEvent('wheel', {deltaY:1}));
-      text.scrollTop += rect.top + rect.height / 2 - text.getBoundingClientRect().top - text.clientHeight * .31;
+      const top = text.scrollTop + rect.top + rect.height / 2 - text.getBoundingClientRect().top - text.clientHeight * .31;
+      text.scrollTo({top, behavior:'instant'});
     });
     await page.waitForFunction(region => {
       const pdf = document.querySelector('#pdf-pane');
