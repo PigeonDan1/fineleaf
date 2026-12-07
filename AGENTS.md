@@ -119,7 +119,7 @@ Whenever the user says *"sync feedback"*, *"update paper from comments"*, or *"r
 
 ### Owner-triggered Flush
 
-Run `python3 src/cli/fineleaf.py watch` from the paper workspace with sync credentials and a local Codex installation. The owner can then queue a sync from **Flush** in the toolbar. The watcher pulls the review state, passes the captured thread IDs and owner note to the runner, and reports the outcome in Fineleaf. Follow the same local compilation and `push-paper --apply` steps during a flush.
+Run `python3 src/cli/fineleaf.py watch` from the paper workspace with sync credentials and a local Codex installation. The owner can then queue a sync from **Flush** in the Notes header. The watcher pulls the review state, passes the captured thread IDs and owner note to the runner, and reports the outcome in Fineleaf. Follow the same local compilation and `push-paper --apply` steps during a flush.
 
 See [the watcher workflow](docs/workflow.md#owner-triggered-sync) for runner selection, session rotation, and local files.
 

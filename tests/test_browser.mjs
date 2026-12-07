@@ -118,6 +118,219 @@ async function countIs(page, selector, expected) {
     [selector, expected]);
 }
 
+async function openUserMenu(page) {
+  const menu = page.locator('#user-menu');
+  if (!(await menu.isVisible())) {
+    await page.locator('#user-menu-btn').click();
+    await visible(page, '#user-menu');
+  }
+  return menu;
+}
+
+async function closeUserMenu(page) {
+  const menu = page.locator('#user-menu');
+  if (await menu.isVisible()) {
+    await page.keyboard.press('Escape');
+    await menu.waitFor({state:'hidden'});
+  }
+}
+
+async function readRoleFromMenu(page, expectedRole) {
+  await openUserMenu(page);
+  await textIs(page, '#user-role-badge', expectedRole);
+  await closeUserMenu(page);
+}
+
+async function checkTopbarCentering(page, label) {
+  assert.equal(await page.locator('#user-menu').isVisible(), false, `${label}: #user-menu must be closed`);
+  for (const selector of ['#btn-share-links', '#btn-edit-name', '#btn-logout', '#btn-manage-users', '#user-role-badge']) {
+    assert.equal(await page.locator(selector).isVisible(), false, `${label}: ${selector} must not be inline in closed topbar`);
+  }
+  const metrics = await page.evaluate(() => {
+    const topbar = document.querySelector('.topbar').getBoundingClientRect();
+    const filter = document.querySelector('#status-filter').getBoundingClientRect();
+    const topbarCenter = topbar.left + topbar.width / 2;
+    const filterCenter = filter.left + filter.width / 2;
+    return {topbarCenter, filterCenter, delta: Math.abs(filterCenter - topbarCenter)};
+  });
+  assert.ok(metrics.delta <= 2, `${label}: #status-filter off-center by ${metrics.delta.toFixed(2)}px (${JSON.stringify(metrics)})`);
+}
+
+async function checkMenuViewportBounds(page, label) {
+  await openUserMenu(page);
+  const bounds = await page.evaluate(() => {
+    const rect = document.getElementById('user-menu').getBoundingClientRect();
+    return {
+      left: rect.left,
+      right: rect.right,
+      top: rect.top,
+      bottom: rect.bottom,
+      vw: document.documentElement.clientWidth,
+      vh: document.documentElement.clientHeight,
+    };
+  });
+  assert.ok(bounds.left >= 7.5 && bounds.right <= bounds.vw - 7.5 && bounds.top >= 0 && bounds.bottom <= bounds.vh - 7.5,
+    `${label}: #user-menu exceeds viewport bounds: ${JSON.stringify(bounds)}`);
+  await noOverflow(page, workspace);
+  await closeUserMenu(page);
+}
+
+async function checkFlushPopover(page, label, { allowAbove = false, outsideSelector = '.margin-header .margin-title' } = {}) {
+  await countIs(page, '.topbar #btn-flush, .topbar #flush-status', 0);
+  await visible(page, '#margin-pane .margin-header #btn-flush');
+  const headerMetrics = await page.evaluate(() => {
+    const header = document.querySelector('#margin-pane .margin-header').getBoundingClientRect();
+    const topRow = document.querySelector('#margin-pane .margin-header-top').getBoundingClientRect();
+    const navRow = document.querySelector('#margin-pane .margin-navigation').getBoundingClientRect();
+    const summary = document.querySelector('#margin-pane .margin-summary').getBoundingClientRect();
+    const flushBtn = document.querySelector('#btn-flush').getBoundingClientRect();
+    return { header, topRow, navRow, summary, flushBtn };
+  });
+  assert.ok(headerMetrics.topRow.bottom <= headerMetrics.navRow.top + 1,
+    `${label}: .margin-header-top should sit above .margin-navigation (${JSON.stringify(headerMetrics)})`);
+  assert.ok(headerMetrics.summary.right <= headerMetrics.flushBtn.left + 1,
+    `${label}: .margin-summary must sit left of #btn-flush (${JSON.stringify(headerMetrics)})`);
+  assert.ok(headerMetrics.flushBtn.right <= headerMetrics.header.right + 1,
+    `${label}: #btn-flush exceeds .margin-header right edge (${JSON.stringify(headerMetrics)})`);
+  await noOverflow(page, workspace);
+
+  const flushBtn = page.locator('#btn-flush');
+  assert.equal(await flushBtn.getAttribute('aria-expanded'), 'false');
+  await countIs(page, '#flush-dialog[open]', 0);
+
+  await flushBtn.click();
+  await visible(page, '#flush-dialog[open]');
+  assert.equal(await flushBtn.getAttribute('aria-expanded'), 'true');
+  const pop = await page.evaluate(() => {
+    const btn = document.getElementById('btn-flush').getBoundingClientRect();
+    const dialog = document.getElementById('flush-dialog');
+    const rect = dialog.getBoundingClientRect();
+    return {
+      btn,
+      rect,
+      position: getComputedStyle(dialog).position,
+      vw: document.documentElement.clientWidth,
+      vh: document.documentElement.clientHeight,
+    };
+  });
+  assert.equal(pop.position, 'fixed', `${label}: #flush-dialog must use position:fixed`);
+  assert.ok(pop.rect.left >= 7.5 && pop.rect.right <= pop.vw - 7.5 && pop.rect.top >= 7.5 && pop.rect.bottom <= pop.vh - 7.5,
+    `${label}: #flush-dialog exceeds viewport bounds: ${JSON.stringify(pop)}`);
+  const belowOk = pop.rect.top >= pop.btn.bottom - 1 && pop.rect.top <= pop.btn.bottom + 14;
+  const aboveOk = pop.rect.bottom <= pop.btn.top + 1 && pop.rect.bottom >= pop.btn.top - 14;
+  assert.ok(belowOk || (allowAbove && aboveOk),
+    `${label}: #flush-dialog not anchored near #btn-flush: ${JSON.stringify(pop)}`);
+
+  await flushBtn.click();
+  await countIs(page, '#flush-dialog[open]', 0);
+  assert.equal(await flushBtn.getAttribute('aria-expanded'), 'false');
+
+  await flushBtn.click();
+  await visible(page, '#flush-dialog[open]');
+  await page.keyboard.press('Escape');
+  await countIs(page, '#flush-dialog[open]', 0);
+  assert.equal(await flushBtn.getAttribute('aria-expanded'), 'false');
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'btn-flush',
+    `${label}: Escape must restore focus to #btn-flush`);
+
+  await flushBtn.click();
+  await visible(page, '#flush-dialog[open]');
+  await page.locator(outsideSelector).click();
+  await countIs(page, '#flush-dialog[open]', 0);
+  assert.equal(await flushBtn.getAttribute('aria-expanded'), 'false');
+}
+
+async function readAvatarStyle(locator) {
+  return locator.evaluate(el => {
+    const style = getComputedStyle(el);
+    return {
+      tone: el.dataset.avatarTone,
+      text: el.textContent.trim(),
+      backgroundColor: style.backgroundColor,
+      color: style.color,
+    };
+  });
+}
+
+async function checkAvatarParity(locatorA, locatorB, label) {
+  const [a, b] = await Promise.all([readAvatarStyle(locatorA), readAvatarStyle(locatorB)]);
+  assert.ok(a.tone !== undefined && a.tone !== '', `${label}: missing avatar tone on first element`);
+  assert.deepEqual(a, b, `${label}: avatar style mismatch`);
+}
+
+async function checkSuggestionHeaderRow(page, commentId, acceptSource, { checkNoTruncate = false, label = '' } = {}) {
+  const card = page.locator(`.comment-card[data-comment-id="${commentId}"]`);
+  await card.locator('.cc-title').click();
+  const acceptBtn = card.locator(`[data-accept-source="${acceptSource}"]`);
+  await acceptBtn.waitFor({state:'visible'});
+  await acceptBtn.scrollIntoViewIfNeeded();
+
+  async function measure() {
+    return page.evaluate(({commentId, acceptSource}) => {
+      const cardEl = document.querySelector(`.comment-card[data-comment-id="${CSS.escape(commentId)}"]`);
+      const btn = cardEl?.querySelector(`[data-accept-source="${CSS.escape(acceptSource)}"]`);
+      const head = btn?.closest('.cc-sug-head');
+      const span = head?.querySelector(':scope > span');
+      const copy = head?.querySelector('[data-copy-text]');
+      if (!head || !span || !copy || !btn) return null;
+      return {
+        headBox: head.getBoundingClientRect(),
+        spanBox: span.getBoundingClientRect(),
+        copyBox: copy.getBoundingClientRect(),
+        acceptBox: btn.getBoundingClientRect(),
+        spanScrollW: span.scrollWidth,
+        spanClientW: span.clientWidth,
+        acceptText: btn.innerText.trim(),
+      };
+    }, {commentId, acceptSource});
+  }
+
+  function assertSingleRow(m, phase) {
+    assert.ok(m, `${label} (${phase}): missing .cc-sug-head elements`);
+    const spanMidY = m.spanBox.y + m.spanBox.height / 2;
+    const copyMidY = m.copyBox.y + m.copyBox.height / 2;
+    const acceptMidY = m.acceptBox.y + m.acceptBox.height / 2;
+    assert.ok(Math.abs(copyMidY - spanMidY) <= 2,
+      `${label} (${phase}): Copy button wrapped to another row (${copyMidY} vs ${spanMidY})`);
+    assert.ok(Math.abs(acceptMidY - spanMidY) <= 2,
+      `${label} (${phase}): Accept/Undo button wrapped to another row (${acceptMidY} vs ${spanMidY})`);
+    if (checkNoTruncate) {
+      assert.ok(m.spanScrollW <= m.spanClientW + 1,
+        `${label} (${phase}): label truncated (${m.spanScrollW} > ${m.spanClientW})`);
+    }
+  }
+
+  const before = await measure();
+  assertSingleRow(before, 'before');
+
+  await acceptBtn.click();
+  await page.waitForFunction(({commentId, acceptSource, prev}) => {
+    if (document.querySelector('.comment-card[aria-busy="true"]')) return false;
+    const btn = document.querySelector(`.comment-card[data-comment-id="${CSS.escape(commentId)}"] [data-accept-source="${CSS.escape(acceptSource)}"]`);
+    return btn && btn.innerText.trim() !== prev;
+  }, {commentId, acceptSource, prev: before.acceptText});
+
+  const after = await measure();
+  assertSingleRow(after, 'after');
+  assert.ok(Math.abs(after.headBox.height - before.headBox.height) <= 1,
+    `${label}: header height jumped (${before.headBox.height} -> ${after.headBox.height})`);
+  assert.ok(Math.abs((after.copyBox.y - after.headBox.y) - (before.copyBox.y - before.headBox.y)) <= 1,
+    `${label}: Copy button shifted vertically`);
+  assert.ok(Math.abs((after.acceptBox.y - after.headBox.y) - (before.acceptBox.y - before.headBox.y)) <= 1,
+    `${label}: Accept/Undo button shifted vertically`);
+  assert.ok(Math.abs(after.copyBox.x - before.copyBox.x) <= 1,
+    `${label}: Copy button shifted horizontally (${before.copyBox.x} -> ${after.copyBox.x})`);
+  assert.ok(Math.abs(after.acceptBox.width - before.acceptBox.width) <= 0.5,
+    `${label}: Accept/Undo width mismatch (${before.acceptBox.width} vs ${after.acceptBox.width})`);
+
+  await card.locator(`[data-accept-source="${acceptSource}"]`).click();
+  await page.waitForFunction(({commentId, acceptSource, expected}) => {
+    if (document.querySelector('.comment-card[aria-busy="true"]')) return false;
+    const btn = document.querySelector(`.comment-card[data-comment-id="${CSS.escape(commentId)}"] [data-accept-source="${CSS.escape(acceptSource)}"]`);
+    return btn && btn.innerText.trim() === expected;
+  }, {commentId, acceptSource, expected: before.acceptText});
+}
+
 async function checkFavicon(page) {
   await countIs(page, 'link[rel="icon"][type="image/svg+xml"][href="./favicon.svg"]', 1);
   const url = new URL('./favicon.svg', page.url()).href;
@@ -140,7 +353,7 @@ async function checkStaleDemoState(page, url) {
   async function assertSeedRestored() {
     await countIs(page, '.comment-card', seed.comments.length);
     assert.deepEqual(await readDemoState(page), {
-      version:seed.version, comments:seed.comments, history:seed.history || [], flushes:[], username:'You', seedHash,
+      version:seed.version, comments:seed.comments, history:seed.history || [], flushes:[], seedHash,
     });
     assert.equal(await page.locator('.comment-card[data-comment-id="stale-old"]').count(), 0);
   }
@@ -701,7 +914,8 @@ async function checkFlushUi(origin) {
     await page.locator('#auth-username').fill(role);
     await page.locator('#auth-passcode').fill(passcode);
     await page.locator('#auth-submit').click();
-    await textIs(page, '#user-role-badge', role);
+    await visible(page, '#app');
+    await readRoleFromMenu(page, role);
   }
 
   async function sync(path, body) {
@@ -712,9 +926,42 @@ async function checkFlushUi(origin) {
     return response.json();
   }
 
+  async function joinCollaborator(username, passcode) {
+    const loginRes = await fetch(origin + '/api/auth/login', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({username, passcode}),
+    });
+    assert.ok(loginRes.ok);
+    const {token} = await loginRes.json();
+    const stateRes = await fetch(origin + '/api/state', {
+      headers: {Authorization: `Bearer ${token}`},
+    });
+    assert.ok(stateRes.ok);
+  }
+
   await checkedPage(async page => {
     await page.goto(origin + '/?lang=en');
     await signIn(page, 'Owner', ownerPasscode);
+    await joinCollaborator('Alice', authorPasscode);
+    await joinCollaborator('Bob', reviewerPasscode);
+    await page.reload();
+    await visible(page, '#btn-flush');
+    await page.locator('#collaborators .collaborator[title="Alice"]').waitFor();
+    await page.locator('#collaborators .collaborator[title="Bob"]').waitFor();
+    for (const [width, height] of [[1440, 900], [1280, 800]]) {
+      await page.setViewportSize({width, height});
+      await checkTopbarCentering(page, `live owner ${width}x${height}`);
+      await checkMenuViewportBounds(page, `live owner ${width}x${height}`);
+      await checkFlushPopover(page, `live owner ${width}x${height}`);
+    }
+    // Hiding the Notes pane while the popover is open dismisses #flush-dialog cleanly
+    await page.locator('#btn-flush').click();
+    await visible(page, '#flush-dialog[open]');
+    await page.locator('#btn-toggle-notes').click();
+    await countIs(page, '#flush-dialog[open]', 0);
+    await page.locator('#btn-toggle-notes').click();
+    await visible(page, '#margin-pane .margin-header #btn-flush');
     const {comments} = await sync('/api/state');
     const accepted = comments.filter(comment => comment.status === 'accepted').length;
     const open = comments.filter(comment => comment.status === 'open').length;
@@ -750,6 +997,7 @@ async function checkFlushUi(origin) {
       try {
         assert.equal(await pending.promise, method === 'POST' ? 201 : 200);
         await page.locator('#flush-close').click();
+        await openUserMenu(page);
         await page.locator('#btn-logout').click();
         await visible(page, '#auth-gate');
         await countIs(page, '#flush-dialog[open]', 0);
@@ -772,20 +1020,23 @@ async function checkFlushUi(origin) {
     await page.locator('#flush-submit').click();
     await textIs(page, '#flush-label', 'Queued');
   });
-  console.log('PASS Flush owner: actionable badge, note, cancellation and stale responses after sign-out');
+  console.log('PASS Flush owner: centered topbar with collaborators, actionable badge, note, cancellation and stale responses after sign-out');
 
   let running;
   for (const [role, passcode] of [['Author', authorPasscode], ['Reviewer', reviewerPasscode]]) {
     await checkedPage(async page => {
       await page.goto(origin + '/?lang=en');
       await signIn(page, role, passcode);
+      await countIs(page, '.topbar #btn-flush, .topbar #flush-status', 0);
       assert.equal(await page.locator('#btn-flush').isVisible(), false);
       assert.equal(await page.locator('#flush-cancel').isVisible(), false);
       if (role === 'Author') {
-        await textIs(page, '#flush-status', 'Queued');
+        await visible(page, '#margin-pane .margin-header #flush-status');
+        await textIs(page, '#margin-pane .margin-header #flush-status', 'Queued');
         ({flush: running} = await sync('/api/sync/flushes/claim', {}));
       }
-      await textIs(page, '#flush-status', 'Syncing…');
+      await visible(page, '#margin-pane .margin-header #flush-status');
+      await textIs(page, '#margin-pane .margin-header #flush-status', 'Syncing…');
     });
   }
   await sync('/api/sync/flushes/' + running.id + '/complete', {status:'completed', summary:'Browser check complete.'});
@@ -807,10 +1058,10 @@ try {
   assert.deepEqual(seededAccepted.map(comment => comment.id), ['d-abs-1', 'd-attn-1']);
   const [abstract, attention] = seededAccepted;
   assert.equal(attention.acceptedSource, 'r-attn-3');
-  assert.equal(attention.acceptedBy, 'Bob');
+  assert.equal(attention.acceptedBy, 'You');
   assert.equal(abstract.acceptedSource, 'r-abs-opt1');
   assert.deepEqual(abstract.replies.map(reply => [reply.id, reply.author.name]), [
-    ['r-abs-pushback', 'Alice'], ['r-abs-opt1', 'Codex'], ['r-abs-opt2', 'Codex'],
+    ['r-abs-pushback', 'Alice'], ['r-abs-opt1', 'GPT-6.2 Astra'], ['r-abs-opt2', 'GPT-6.2 Astra'],
   ]);
   for (const [index, reply] of abstract.replies.slice(1).entries()) {
     assert.equal(reply.author.type, 'ai');
@@ -826,19 +1077,38 @@ try {
       await page.goto(origin + '/?lang=en');
       await visible(page, '#app');
       assert.equal(await page.locator('#auth-gate').isVisible(), false);
+      await checkTopbarCentering(page, 'live none 1440x900');
+
+      await openUserMenu(page);
       await textIs(page, '#user-role-badge', 'Owner');
+      await textIs(page, '#user-mode-badge', 'Local');
+      assert.equal(await page.locator('#btn-edit-name').isVisible(), true);
+      assert.equal(await page.locator('#btn-manage-users').isVisible(), false);
+      assert.equal(await page.locator('#btn-share-links').isVisible(), false);
+      assert.equal(await page.locator('#btn-logout').isVisible(), false);
+      assert.equal(await page.locator('#user-menu-signout-sep').isVisible(), false);
+
       await page.locator('#btn-edit-name').click();
+      await visible(page, '#name-dialog');
+      assert.equal(await page.locator('#user-menu').isVisible(), false);
       await page.locator('#name-input').fill('Ada Reviewer');
       await page.locator('#name-form button[type="submit"]').click();
+      await page.locator('#name-dialog').waitFor({state:'hidden'});
+      assert.equal(await page.evaluate(() => document.activeElement?.id), 'user-menu-btn');
       await textIs(page, '#user-name-label', 'Ada Reviewer');
+      await openUserMenu(page);
+      await textIs(page, '#user-menu-name', 'Ada Reviewer');
+      await checkAvatarParity(page.locator('#user-avatar'), page.locator('#user-menu-avatar'), 'Ada avatar trigger/menu');
+      await closeUserMenu(page);
 
       const card = await postNote(page, plainBlock, plainPhrase, 'Live selection', 'Attention layers use $x^2$.');
+      await checkAvatarParity(page.locator('#user-avatar'), card.locator('.cc-head .cc-avatar'), 'Ada topbar/thread card');
       await card.locator('[data-act-reply]').first().click();
       await card.locator('textarea[name="text"]').fill('A live reply.');
       await card.locator('form button[type="submit"]').click();
       await card.getByText('A live reply.', {exact:true}).waitFor();
       await page.waitForFunction(() => !document.querySelector('.comment-card[aria-busy="true"]'));
-      await card.getByRole('button', {name:'Accept & Preview'}).click();
+      await card.getByRole('button', {name:'Accept', exact:true}).click();
       await visible(page, accepted + ' .katex');
       await page.waitForFunction(() => !document.querySelector('.comment-card[aria-busy="true"]'));
       await card.getByRole('button', {name:'Undo', exact:true}).click();
@@ -846,7 +1116,11 @@ try {
 
       await page.locator('#btn-lang').click();
       await textIs(page, '#btn-toggle-text', '正文');
+      await openUserMenu(page);
       await textIs(page, '#user-role-badge', '所有者');
+      await textIs(page, '#user-mode-badge', '本地');
+      await textIs(page, '#btn-edit-name', '修改名称');
+      await closeUserMenu(page);
       assert.equal(await page.locator('html').getAttribute('lang'), 'zh-CN');
       await page.locator('#btn-lang').click();
       await textIs(page, '#btn-toggle-text', 'Text');
@@ -861,7 +1135,7 @@ try {
       assert.match(page.url(), /panes=pdf,text,comments$/);
       await visible(page, '#margin-pane');
       await noOverflow(page, workspace);
-    });
+    }, {viewport:{width:1440, height:900}});
     console.log('PASS live none: automatic guest, display name, selection, reply, LaTeX preview and undo, bilingual UI, shareable panes');
   } finally {
     await new Promise(done => none.close(done));
@@ -889,9 +1163,17 @@ try {
       await page.locator('#auth-passcode').fill(ownerPasscode);
       await page.locator('#auth-submit').click();
       await visible(page, '#app');
+      await openUserMenu(page);
       await textIs(page, '#user-role-badge', 'Owner');
+      await textIs(page, '#user-mode-badge', 'Passcode');
+      assert.equal(await page.locator('#btn-edit-name').isVisible(), false);
+      assert.equal(await page.locator('#btn-manage-users').isVisible(), false);
+      assert.equal(await page.locator('#btn-share-links').isVisible(), true);
+      assert.equal(await page.locator('#btn-logout').isVisible(), true);
+      assert.equal(await page.locator('#user-menu-signout-sep').isVisible(), true);
       await page.locator('#btn-share-links').click();
       const dialog = page.getByRole('dialog', {name:'Share Links'});
+      await textIs(page, '#share-links-hint', 'Share a role link to prefill the passcode. Rotate passcodes in your deployment configuration to revoke access.');
       await dialog.getByRole('button', {name:'Copy Author link'}).click();
       await textIs(page, '#toast', 'Share link copied');
       assert.equal(await page.evaluate(() => navigator.clipboard.readText()), origin + '/#code=' + authorPasscode);
@@ -899,6 +1181,7 @@ try {
       reviewerLink = await page.evaluate(() => navigator.clipboard.readText());
       assert.equal(reviewerLink, origin + '/#code=' + encodeURIComponent(reviewerPasscode));
       await dialog.getByRole('button', {name:'Close', exact:true}).click();
+      assert.equal(await page.evaluate(() => document.activeElement?.id), 'user-menu-btn');
       await upload(origin);
 
       const loaded = page.waitForResponse(paperRoute);
@@ -953,8 +1236,9 @@ try {
       assert.equal(new URL(page.url()).hash, '#thread-' + noteId);
       await page.goto(reviewerLink);
       await visible(page, '#app');
-      await textIs(page, '#user-role-badge', 'Owner');
+      await readRoleFromMenu(page, 'Owner');
       assert.equal(new URL(page.url()).hash, '');
+      await openUserMenu(page);
       await page.locator('#btn-logout').click();
       await visible(page, '#auth-gate');
       assert.equal(await page.locator('#auth-passcode').inputValue(), '');
@@ -967,7 +1251,7 @@ try {
       await page.locator('#auth-username').fill('Owner');
       await page.locator('#auth-passcode').fill(ownerPasscode);
       await page.locator('#auth-submit').click();
-      await textIs(page, '#user-role-badge', 'Owner');
+      await readRoleFromMenu(page, 'Owner');
 
       const shareRoute = '**/api/admin/share-links';
       const ready = Promise.withResolvers();
@@ -978,10 +1262,12 @@ try {
         await release.promise;
         await route.fulfill({response});
       }, {times:1});
+      await openUserMenu(page);
       await page.locator('#btn-share-links').click();
       const delivered = page.waitForResponse(shareRoute);
       try {
         assert.equal(await ready.promise, 200);
+        await openUserMenu(page);
         await page.locator('#btn-logout').click();
         await visible(page, '#auth-gate');
       } finally {
@@ -990,6 +1276,7 @@ try {
       await (await delivered).finished();
       await page.waitForFunction(() => !document.querySelector('#btn-share-links').disabled);
       await countIs(page, '#share-links-dialog[open], #share-links-list > *', 0);
+      assert.equal(await page.locator('#share-links-hint').textContent(), '');
       const html = await page.content();
       for (const code of [authorPasscode, reviewerPasscode]) {
         assert.ok(!html.includes(code) && !html.includes(encodeURIComponent(code)));
@@ -1005,8 +1292,15 @@ try {
       assert.equal(await page.locator('#auth-passcode').inputValue(), reviewerPasscode);
       await page.locator('#auth-username').fill('Coauthor');
       await page.locator('#auth-submit').click();
+      await openUserMenu(page);
       await textIs(page, '#user-role-badge', 'Reviewer');
+      await textIs(page, '#user-mode-badge', 'Passcode');
       assert.equal(await page.locator('#btn-share-links').isVisible(), false);
+      assert.equal(await page.locator('#btn-manage-users').isVisible(), false);
+      assert.equal(await page.locator('#btn-edit-name').isVisible(), false);
+      assert.equal(await page.locator('#btn-logout').isVisible(), true);
+      assert.equal(await page.locator('#user-menu-signout-sep').isVisible(), false);
+      await closeUserMenu(page);
       const other = page.locator('.comment-card').filter({hasText:'Live footnote selection'});
       await other.waitFor();
       assert.equal(await other.locator('[data-act-edit], [data-act-delete]').count(), 0);
@@ -1021,7 +1315,7 @@ try {
       await own.locator('[data-reply-edit]').waitFor();
       assert.equal(await own.locator('[data-reply-del]').count(), 1);
       await page.reload();
-      await textIs(page, '#user-role-badge', 'Reviewer');
+      await readRoleFromMenu(page, 'Reviewer');
       await own.getByText('Reviewer selection', {exact:true}).click();
       await own.locator('[data-act-edit]').waitFor();
       await countIs(page, '[data-accept-source], [data-act-dismiss]', 0);
@@ -1046,24 +1340,101 @@ try {
       const registered = page.waitForResponse('**/api/auth/register');
       await page.locator('#auth-submit').click();
       assert.equal((await (await registered).json()).currentRole, 'owner');
-      await textIs(page, '#user-role-badge', 'Owner');
+      await readRoleFromMenu(page, 'Owner');
+      await openUserMenu(page);
       await page.locator('#btn-logout').click();
       await visible(page, '#auth-gate');
       await page.locator('#auth-identifier').fill('owner@example.test');
       await page.locator('#auth-password').fill(password);
       await page.locator('#auth-submit').click();
+      await visible(page, '#app');
+
+      // Full WAI-ARIA dropdown menu lifecycle (toggle, outside click, Arrow/Home/End, Enter/Space, Escape, Tab, blur)
+      const menuBtn = page.locator('#user-menu-btn');
+      const menu = page.locator('#user-menu');
+      await menuBtn.click();
+      await visible(page, '#user-menu');
+      assert.equal(await menuBtn.getAttribute('aria-expanded'), 'true');
+      await menuBtn.click();
+      await menu.waitFor({state:'hidden'});
+      assert.equal(await menuBtn.getAttribute('aria-expanded'), 'false');
+
+      await menuBtn.click();
+      await visible(page, '#user-menu');
+      await page.locator('.paper-title').click();
+      await menu.waitFor({state:'hidden'});
+
+      await menuBtn.focus();
+      await page.keyboard.press('ArrowDown');
+      await visible(page, '#user-menu');
+      assert.equal(await page.evaluate(() => document.activeElement?.id), 'btn-manage-users');
+      await page.keyboard.press('ArrowDown');
+      assert.equal(await page.evaluate(() => document.activeElement?.id), 'btn-share-links');
+      await page.keyboard.press('ArrowDown');
+      assert.equal(await page.evaluate(() => document.activeElement?.id), 'btn-logout');
+      await page.keyboard.press('ArrowDown');
+      assert.equal(await page.evaluate(() => document.activeElement?.id), 'btn-manage-users');
+      await page.keyboard.press('ArrowUp');
+      assert.equal(await page.evaluate(() => document.activeElement?.id), 'btn-logout');
+      await page.keyboard.press('Home');
+      assert.equal(await page.evaluate(() => document.activeElement?.id), 'btn-manage-users');
+      await page.keyboard.press('End');
+      assert.equal(await page.evaluate(() => document.activeElement?.id), 'btn-logout');
+      await page.keyboard.press('Escape');
+      await menu.waitFor({state:'hidden'});
+      assert.equal(await page.evaluate(() => document.activeElement?.id), 'user-menu-btn');
+
+      await page.keyboard.press('ArrowUp');
+      await visible(page, '#user-menu');
+      assert.equal(await page.evaluate(() => document.activeElement?.id), 'btn-logout');
+      await page.keyboard.press('Escape');
+      await menu.waitFor({state:'hidden'});
+
+      await page.keyboard.press('Enter');
+      await visible(page, '#user-menu');
+      assert.equal(await page.evaluate(() => document.activeElement?.id), 'btn-manage-users');
+      await page.keyboard.press('Escape');
+      await menu.waitFor({state:'hidden'});
+
+      await page.keyboard.press('Space');
+      await visible(page, '#user-menu');
+      assert.equal(await page.evaluate(() => document.activeElement?.id), 'btn-manage-users');
+      await page.keyboard.press('Tab');
+      await menu.waitFor({state:'hidden'});
+      await page.waitForTimeout(30);
+      assert.equal(await page.evaluate(() => Boolean(document.activeElement?.closest('#user-menu-wrap'))), false);
+
+      await menuBtn.focus();
+      await page.keyboard.press('ArrowDown');
+      await visible(page, '#user-menu');
+      await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+      await menu.waitFor({state:'hidden'});
+
+      await openUserMenu(page);
       await textIs(page, '#user-role-badge', 'Owner');
+      await textIs(page, '#user-mode-badge', 'Accounts');
+      assert.equal(await page.locator('#btn-edit-name').isVisible(), false);
+      assert.equal(await page.locator('#btn-manage-users').isVisible(), true);
+      assert.equal(await page.locator('#btn-share-links').isVisible(), true);
+      assert.equal(await page.locator('#btn-logout').isVisible(), true);
+      assert.equal(await page.locator('#user-menu-signout-sep').isVisible(), true);
+      await closeUserMenu(page);
+
       await page.waitForLoadState('networkidle');
       await postNote(page, plainBlock, plainPhrase, 'Account selection');
       await page.reload();
       await page.getByText('Account selection', {exact:true}).waitFor();
       await noOverflow(page, workspace);
+      await openUserMenu(page);
       await page.locator('#btn-share-links').click();
+      await textIs(page, '#share-links-hint', 'Invite links open account registration with the role invite code prefilled. Manage accounts in Manage Users.');
       await page.getByRole('button', {name:'Copy Author link'}).click();
       await textIs(page, '#toast', 'Share link copied');
       const inviteLink = await page.evaluate(() => navigator.clipboard.readText());
       assert.equal(inviteLink, origin + '/#code=' + authorInvite);
       await page.getByRole('button', {name:'Close', exact:true}).click();
+      assert.equal(await page.evaluate(() => document.activeElement?.id), 'user-menu-btn');
+      await openUserMenu(page);
       await page.locator('#btn-logout').click();
       await page.goto(inviteLink);
       await visible(page, '#auth-share-notice');
@@ -1074,11 +1445,285 @@ try {
       await page.locator('#auth-username').fill('Second Author');
       await page.locator('#auth-password').fill(password);
       await page.locator('#auth-submit').click();
+      await openUserMenu(page);
       await textIs(page, '#user-role-badge', 'Author');
+      await textIs(page, '#user-mode-badge', 'Accounts');
+      assert.equal(await page.locator('#btn-manage-users').isVisible(), false);
       assert.equal(await page.locator('#btn-share-links').isVisible(), false);
+      assert.equal(await page.locator('#btn-edit-name').isVisible(), false);
+      assert.equal(await page.locator('#btn-logout').isVisible(), true);
+      assert.equal(await page.locator('#user-menu-signout-sep').isVisible(), false);
+      await closeUserMenu(page);
       await countIs(page, '[data-act-edit], [data-act-delete]', 0);
     }, {permissions:['clipboard-read','clipboard-write']});
-    console.log('PASS live accounts: first-user ownership, email sign-in, Author invite link and restricted editing');
+
+    // Manage Users E2E: create, role change, password reset, revoke sessions, delete, logout race, self reset, ownership transfer
+    await checkedPage(async page => {
+      const managedPass1 = randomUUID();
+      const managedPass2 = randomUUID();
+      const targetPass = randomUUID();
+      const ownerNewPass = randomUUID();
+
+      await page.goto(origin + '/?lang=en');
+      await visible(page, '#auth-identifier');
+      await page.locator('#auth-identifier').fill('owner@example.test');
+      await page.locator('#auth-password').fill(password);
+      await page.locator('#auth-submit').click();
+      await visible(page, '#app');
+
+      await openUserMenu(page);
+      await page.locator('#btn-manage-users').click();
+      await visible(page, '#users-dialog');
+      await textIs(page, '#users-summary', 'Self-signup requires an Author or Reviewer invite code.');
+      const ownerRow = page.locator('#users-list .user-row').filter({hasText:'First Owner'});
+      await ownerRow.waitFor();
+      await ownerRow.locator('.user-you-tag').waitFor();
+      await checkAvatarParity(page.locator('#user-avatar'), ownerRow.locator('.user-row-avatar'), 'Owner avatar topbar/modal');
+
+      await page.locator('#users-new-username').fill('Managed Author');
+      await page.locator('#users-new-email').fill('managed@example.test');
+      await page.locator('#users-new-password').fill(managedPass1);
+      await page.locator('#users-new-role').selectOption('author');
+      await page.locator('#users-add-submit').click();
+      await textIs(page, '#toast', 'Account added');
+      const managedRow = page.locator('#users-list .user-row').filter({hasText:'Managed Author'});
+      await managedRow.waitFor();
+
+      await page.locator('#users-new-username').fill('Target Owner');
+      await page.locator('#users-new-email').fill('target@example.test');
+      await page.locator('#users-new-password').fill(targetPass);
+      await page.locator('#users-new-role').selectOption('reviewer');
+      await page.locator('#users-add-submit').click();
+      const targetRow = page.locator('#users-list .user-row').filter({hasText:'Target Owner'});
+      await targetRow.waitFor();
+
+      await targetRow.locator('select.user-role-select').selectOption('author');
+      await textIs(page, '#toast', 'Role updated');
+      await page.locator('#users-close').click();
+      await page.locator('#users-dialog').waitFor({state:'hidden'});
+      assert.equal(await page.evaluate(() => document.activeElement?.id), 'user-menu-btn');
+
+      await openUserMenu(page);
+      await page.locator('#btn-manage-users').click();
+      await visible(page, '#users-dialog');
+      assert.equal(await targetRow.locator('select.user-role-select').inputValue(), 'author');
+
+      await managedRow.getByRole('button', {name:'Reset password'}).click();
+      await managedRow.locator('.user-password-form input[type="password"]').fill(managedPass2);
+      await managedRow.locator('.user-password-form button[type="submit"]').click();
+      await textIs(page, '#toast', 'Password updated');
+
+      const oldLogin = await fetch(origin + '/api/auth/login', {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({identifier:'managed@example.test', password:managedPass1}),
+      });
+      assert.equal(oldLogin.status, 401);
+      const newLogin = await fetch(origin + '/api/auth/login', {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({identifier:'managed@example.test', password:managedPass2}),
+      });
+      assert.equal(newLogin.status, 200);
+      const {token: managedToken} = await newLogin.json();
+
+      await managedRow.getByRole('button', {name:'Revoke sessions'}).click();
+      await textIs(page, '#toast', 'Sessions revoked');
+      const staleState = await fetch(origin + '/api/state', {headers:{Authorization:`Bearer ${managedToken}`}});
+      assert.equal(staleState.status, 401);
+
+      await managedRow.getByRole('button', {name:'Delete'}).click();
+      await managedRow.getByRole('button', {name:'Cancel'}).click();
+      assert.equal(await managedRow.count(), 1);
+      await managedRow.getByRole('button', {name:'Delete'}).click();
+      await managedRow.getByRole('button', {name:'Confirm delete'}).click();
+      await textIs(page, '#toast', 'Account deleted');
+      await managedRow.waitFor({state:'detached'});
+      assert.equal(await managedRow.count(), 0);
+      await page.locator('#users-close').click();
+
+      // Closing #users-dialog while POST /api/admin/users is pending resets #users-add-submit on reopen
+      await openUserMenu(page);
+      await page.locator('#btn-manage-users').click();
+      await visible(page, '#users-dialog');
+      const addUsersRoute = '**/api/admin/users';
+      const addPostReady = Promise.withResolvers();
+      const addPostRelease = Promise.withResolvers();
+      let addPostIntercepted = false;
+      await page.route(addUsersRoute, async route => {
+        if (route.request().method() !== 'POST' || addPostIntercepted) return route.fallback();
+        addPostIntercepted = true;
+        const response = await route.fetch();
+        addPostReady.resolve(response.status());
+        await addPostRelease.promise;
+        await route.fulfill({response});
+      });
+      await page.locator('#users-new-username').fill('Pending Reviewer');
+      await page.locator('#users-new-email').fill('pendingadd@example.test');
+      await page.locator('#users-new-password').fill(randomUUID());
+      await page.locator('#users-new-role').selectOption('reviewer');
+      const addDelivered = page.waitForResponse(response => response.request().method() === 'POST' &&
+        new URL(response.url()).pathname === '/api/admin/users');
+      await page.locator('#users-add-submit').click();
+      try {
+        assert.equal(await addPostReady.promise, 200);
+        await page.locator('#users-close').click();
+        await openUserMenu(page);
+        await page.locator('#btn-manage-users').click();
+        await visible(page, '#users-dialog');
+        assert.equal(await page.locator('#users-add-submit').isDisabled(), false);
+      } finally {
+        addPostRelease.resolve();
+      }
+      await (await addDelivered).finished();
+      await page.unroute(addUsersRoute);
+      await page.locator('#users-close').click();
+
+      // Delayed stale GET /api/admin/users preserves an account created by POST while GET was pending
+      const staleGetReady = Promise.withResolvers();
+      const staleGetRelease = Promise.withResolvers();
+      let staleGetIntercepted = false;
+      await page.route(addUsersRoute, async route => {
+        if (route.request().method() !== 'GET' || staleGetIntercepted) return route.fallback();
+        staleGetIntercepted = true;
+        const response = await route.fetch();
+        staleGetReady.resolve(response.status());
+        await staleGetRelease.promise;
+        await route.fulfill({response});
+      });
+      await openUserMenu(page);
+      await page.locator('#btn-manage-users').click();
+      await visible(page, '#users-dialog');
+      const delayedGetDelivered = page.waitForResponse(response => response.request().method() === 'GET' &&
+        new URL(response.url()).pathname === '/api/admin/users');
+      try {
+        assert.equal(await staleGetReady.promise, 200);
+        await page.locator('#users-new-username').fill('Delayed Get Reviewer');
+        await page.locator('#users-new-email').fill('delayedget@example.test');
+        await page.locator('#users-new-password').fill(randomUUID());
+        await page.locator('#users-new-role').selectOption('reviewer');
+        await page.locator('#users-add-submit').click();
+        const delayedRow = page.locator('#users-list .user-row').filter({hasText:'Delayed Get Reviewer'});
+        await delayedRow.waitFor();
+      } finally {
+        staleGetRelease.resolve();
+      }
+      await (await delayedGetDelivered).finished();
+      await page.unroute(addUsersRoute);
+      await ownerRow.waitFor();
+      const delayedRowAfterGet = page.locator('#users-list .user-row').filter({hasText:'Delayed Get Reviewer'});
+      await delayedRowAfterGet.waitFor();
+      assert.equal(await delayedRowAfterGet.count(), 1);
+      await page.locator('#users-close').click();
+
+      // In-flight GET /api/admin/users aborted cleanly on sign-out without leaking account DOM
+      const usersRoute = '**/api/admin/users';
+      const usersReady = Promise.withResolvers();
+      const usersRelease = Promise.withResolvers();
+      await page.route(usersRoute, async route => {
+        const response = await route.fetch();
+        usersReady.resolve(response.status());
+        await usersRelease.promise;
+        await route.fulfill({response});
+      }, {times:1});
+      await openUserMenu(page);
+      await page.locator('#btn-manage-users').click();
+      const usersDelivered = page.waitForResponse(usersRoute);
+      try {
+        assert.equal(await usersReady.promise, 200);
+        await page.locator('#users-close').click();
+        await openUserMenu(page);
+        await page.locator('#btn-logout').click();
+        await visible(page, '#auth-gate');
+      } finally {
+        usersRelease.resolve();
+      }
+      await (await usersDelivered).finished();
+      await countIs(page, '#users-dialog[open], #users-list > *', 0);
+      const leakedHtml = await page.content();
+      assert.ok(!leakedHtml.includes('target@example.test') && !leakedHtml.includes('owner@example.test'));
+
+      // Owner self password reset signs out cleanly with toast even if #users-dialog closes mid-flight
+      await page.locator('#auth-identifier').fill('owner@example.test');
+      await page.locator('#auth-password').fill(password);
+      await page.locator('#auth-submit').click();
+      await visible(page, '#app');
+      await openUserMenu(page);
+      await page.locator('#btn-manage-users').click();
+      await ownerRow.waitFor();
+      await ownerRow.getByRole('button', {name:'Reset password'}).click();
+      await ownerRow.locator('.user-password-form input[type="password"]').fill(ownerNewPass);
+      const selfResetRoute = '**/api/admin/users/*';
+      const selfResetReady = Promise.withResolvers();
+      const selfResetRelease = Promise.withResolvers();
+      await page.route(selfResetRoute, async route => {
+        if (route.request().method() !== 'PATCH') return route.fallback();
+        const response = await route.fetch();
+        selfResetReady.resolve(response.status());
+        await selfResetRelease.promise;
+        await route.fulfill({response});
+      }, {times:1});
+      const selfResetDelivered = page.waitForResponse(response => response.request().method() === 'PATCH' &&
+        new URL(response.url()).pathname.startsWith('/api/admin/users/'));
+      await ownerRow.locator('.user-password-form button[type="submit"]').click();
+      try {
+        assert.equal(await selfResetReady.promise, 200);
+        await page.locator('#users-close').click();
+        await countIs(page, '#users-dialog[open]', 0);
+      } finally {
+        selfResetRelease.resolve();
+      }
+      await (await selfResetDelivered).finished();
+      await visible(page, '#auth-gate');
+      await textIs(page, '#toast', 'Password updated. Sign in with your new password.');
+      await countIs(page, '#users-dialog[open], #users-list > *', 0);
+
+      await page.locator('#auth-identifier').fill('owner@example.test');
+      await page.locator('#auth-password').fill(ownerNewPass);
+      await page.locator('#auth-submit').click();
+      await visible(page, '#app');
+
+      // Inline two-step Make owner transfer: Cancel leaves session intact, Confirm signs out former owner cleanly even if dialog closes mid-flight
+      await openUserMenu(page);
+      await page.locator('#btn-manage-users').click();
+      await targetRow.waitFor();
+      await targetRow.getByRole('button', {name:'Make owner'}).click();
+      await targetRow.getByRole('button', {name:'Cancel'}).click();
+      assert.equal(await page.locator('#users-dialog').isVisible(), true);
+      await targetRow.getByRole('button', {name:'Make owner'}).click();
+      const transferReady = Promise.withResolvers();
+      const transferRelease = Promise.withResolvers();
+      await page.route(selfResetRoute, async route => {
+        if (route.request().method() !== 'PATCH') return route.fallback();
+        const response = await route.fetch();
+        transferReady.resolve(response.status());
+        await transferRelease.promise;
+        await route.fulfill({response});
+      }, {times:1});
+      const transferDelivered = page.waitForResponse(response => response.request().method() === 'PATCH' &&
+        new URL(response.url()).pathname.startsWith('/api/admin/users/'));
+      await targetRow.getByRole('button', {name:'Confirm transfer'}).click();
+      try {
+        assert.equal(await transferReady.promise, 200);
+        await page.locator('#users-close').click();
+        await countIs(page, '#users-dialog[open]', 0);
+      } finally {
+        transferRelease.resolve();
+      }
+      await (await transferDelivered).finished();
+      await visible(page, '#auth-gate');
+      await textIs(page, '#toast', 'Ownership transferred. Sign in again to continue.');
+      await countIs(page, '#users-dialog[open], #users-list > *', 0);
+
+      await page.locator('#auth-identifier').fill('target@example.test');
+      await page.locator('#auth-password').fill(targetPass);
+      await page.locator('#auth-submit').click();
+      await visible(page, '#app');
+      await openUserMenu(page);
+      await textIs(page, '#user-role-badge', 'Owner');
+      await page.locator('#btn-manage-users').click();
+      await visible(page, '#users-dialog');
+      assert.equal(await ownerRow.locator('select.user-role-select').inputValue(), 'author');
+    });
+    console.log('PASS live accounts: first-user ownership, dropdown ARIA lifecycle, Manage Users CRUD, races, self reset and ownership transfer');
   } finally {
     await new Promise(done => accounts.close(done));
   }
@@ -1115,6 +1760,130 @@ try {
       await countIs(page, '.comment-card[data-comment-id="d-abs-1"] .reply-item', 3);
       await visible(page, '.comment-card[data-comment-id="d-abs-1"].is-accepted');
       await countIs(page, '#collaborators .collaborator', 2);
+      await checkTopbarCentering(page, 'demo 1440x900');
+      await checkMenuViewportBounds(page, 'demo 1440x900');
+
+      // Demo runs in passcode mode as Owner ("You") with share links for demo-author / demo-reviewer
+      await openUserMenu(page);
+      await textIs(page, '#user-role-badge', 'Owner');
+      await textIs(page, '#user-mode-badge', 'Passcode');
+      assert.equal(await page.locator('#btn-share-links').isVisible(), true);
+      assert.equal(await page.locator('#btn-logout').isVisible(), true);
+      assert.equal(await page.locator('#user-menu-signout-sep').isVisible(), true);
+      assert.equal(await page.locator('#btn-edit-name').isVisible(), false);
+      assert.equal(await page.locator('#btn-manage-users').isVisible(), false);
+      await page.locator('#btn-share-links').click();
+      const demoShareDialog = page.getByRole('dialog', {name:'Share Links'});
+      await demoShareDialog.getByRole('button', {name:'Copy Author link'}).click();
+      await textIs(page, '#toast', 'Share link copied');
+      assert.equal(await page.evaluate(() => navigator.clipboard.readText()), start + 'demo/#code=demo-author');
+      await demoShareDialog.getByRole('button', {name:'Copy Reviewer link'}).click();
+      assert.equal(await page.evaluate(() => navigator.clipboard.readText()), start + 'demo/#code=demo-reviewer');
+      await demoShareDialog.getByRole('button', {name:'Close', exact:true}).click();
+      assert.equal(await page.evaluate(() => document.activeElement?.id), 'user-menu-btn');
+
+      // Demo collaborator chips show role-labeled tooltips & unified avatar colors
+      const aliceChip = page.locator('#collaborators .collaborator[data-collaborator-name="Alice"]');
+      const bobChip = page.locator('#collaborators .collaborator[data-collaborator-name="Bob"]');
+      assert.equal(await aliceChip.getAttribute('title'), 'Alice (Author)');
+      assert.equal(await aliceChip.getAttribute('aria-label'), 'Alice (Author)');
+      assert.equal(await bobChip.getAttribute('title'), 'Bob (Reviewer)');
+      assert.equal(await bobChip.getAttribute('aria-label'), 'Bob (Reviewer)');
+
+      await checkAvatarParity(
+        bobChip,
+        page.locator('.comment-card[data-comment-id="d-eq-1"] .cc-head .cc-avatar'),
+        'Demo Bob collaborator/thread',
+      );
+      await checkAvatarParity(
+        aliceChip,
+        page.locator('.comment-card[data-comment-id="d-abs-1"] .reply-item .cc-avatar').first(),
+        'Demo Alice collaborator/reply',
+      );
+      for (const [commentId, provider, expectedAuthor] of [
+        ['d-abs-1', 'openai', 'GPT-6.2 Astra'],
+        ['d-eq-1', 'claude', 'Claude Opus 5.5'],
+        ['d-attn-1', 'gemini', 'Gemini 4 Neon'],
+        ['d-fn-1', 'gemini', 'Gemini 4 Neon'],
+        ['d-res-1', 'openai', 'GPT-6.2 Astra'],
+      ]) {
+        const threadCard = page.locator(`.comment-card[data-comment-id="${commentId}"]`);
+        await threadCard.locator('.cc-title').click();
+        const author = threadCard.locator(`.cc-author-ai[data-provider="${provider}"]`);
+        const icon = author.locator(`.avatar-ai[data-provider="${provider}"] svg`);
+        await icon.first().waitFor();
+        const box = await icon.first().boundingBox();
+        assert.ok(box && box.width > 0 && box.height > 0, `Missing SVG box for ${commentId} (${provider})`);
+        const names = await author.allInnerTexts();
+        assert.ok(names.some(text => text.trim() === expectedAuthor),
+          `Expected "${expectedAuthor}" in ${commentId}, got ${JSON.stringify(names)}`);
+      }
+
+      // Accepted tag is first/left of category tag, Accepted by You, Proposed & equal-width Accept/Undo (EN & ZH)
+      async function assertAcceptedTagFirst(expectedLabel) {
+        const result = await page.locator('.comment-card[data-comment-id="d-attn-1"] .cc-tags').evaluate(tags => {
+          const children = [...tags.children];
+          const acc = tags.querySelector('.pill-accepted');
+          const cat = tags.querySelector('.pill-cat');
+          const accBox = acc?.getBoundingClientRect();
+          const catBox = cat?.getBoundingClientRect();
+          return {
+            firstIsAccepted: children[0] === acc,
+            label: acc?.textContent.trim(),
+            leftOfCat: Boolean(accBox && catBox && accBox.right <= catBox.left + 0.5),
+          };
+        });
+        assert.equal(result.firstIsAccepted, true);
+        assert.equal(result.label, expectedLabel);
+        assert.equal(result.leftOfCat, true);
+      }
+      await assertAcceptedTagFirst('Accepted');
+      assert.match(await page.locator('.comment-card[data-comment-id="d-attn-1"] .cc-meta').innerText(), /Accepted by You/);
+
+      const eqCardCheck = page.locator('.comment-card[data-comment-id="d-eq-1"]');
+      await eqCardCheck.locator('.cc-title').click();
+      await textIs(page, '.comment-card[data-comment-id="d-eq-1"] .cc-sug-head > span', 'Proposed');
+      const eqAcceptBtn = eqCardCheck.locator('[data-accept-source="r-eq-1"]');
+      assert.equal((await eqAcceptBtn.innerText()).trim(), 'Accept');
+      const enAcceptBox = await eqAcceptBtn.boundingBox();
+      await eqAcceptBtn.click();
+      await eqCardCheck.getByRole('button', {name:'Undo', exact:true}).waitFor();
+      const enUndoBox = await eqAcceptBtn.boundingBox();
+      assert.ok(Math.abs(enAcceptBox.width - enUndoBox.width) <= 0.5,
+        `EN Accept/Undo width mismatch: ${enAcceptBox.width} vs ${enUndoBox.width}`);
+
+      await page.locator('#btn-lang').click();
+      assert.equal(await aliceChip.getAttribute('title'), 'Alice（作者）');
+      assert.equal(await bobChip.getAttribute('title'), 'Bob（审阅者）');
+      await assertAcceptedTagFirst('已接受');
+      assert.match(await page.locator('.comment-card[data-comment-id="d-attn-1"] .cc-meta').innerText(), /由 You 接受/);
+      await textIs(page, '.comment-card[data-comment-id="d-eq-1"] .cc-sug-head > span', '修订版');
+      assert.equal((await eqAcceptBtn.innerText()).trim(), '撤销');
+      const zhUndoBox = await eqAcceptBtn.boundingBox();
+      await eqAcceptBtn.click();
+      await eqCardCheck.getByRole('button', {name:'接受', exact:true}).waitFor();
+      const zhAcceptBox = await eqAcceptBtn.boundingBox();
+      assert.ok(Math.abs(zhAcceptBox.width - zhUndoBox.width) <= 0.5,
+        `ZH Accept/Undo width mismatch: ${zhAcceptBox.width} vs ${zhUndoBox.width}`);
+      await page.locator('#btn-lang').click();
+      await textIs(page, '#btn-toggle-notes', 'Notes');
+
+      // Single-row .cc-sug-head and zero button jump on nested replies (d-attn-1) and equation (d-eq-1) in EN & ZH
+      await checkSuggestionHeaderRow(page, 'd-attn-1', 'r-attn-3', {checkNoTruncate:true, label:'demo 1440x900 EN r-attn-3'});
+      await checkSuggestionHeaderRow(page, 'd-attn-1', 'r-attn-1', {checkNoTruncate:true, label:'demo 1440x900 EN r-attn-1'});
+      await page.locator('.comment-card[data-comment-id="d-attn-1"] [data-accept-source="r-attn-3"]').click();
+      await page.locator('.comment-card[data-comment-id="d-attn-1"] [data-accept-source="r-attn-3"].is-on').waitFor();
+      await page.waitForFunction(() => !document.querySelector('.comment-card[aria-busy="true"]'));
+      await checkSuggestionHeaderRow(page, 'd-eq-1', 'r-eq-1', {checkNoTruncate:true, label:'demo 1440x900 EN r-eq-1'});
+      await page.locator('#btn-lang').click();
+      await checkSuggestionHeaderRow(page, 'd-attn-1', 'r-attn-3', {checkNoTruncate:true, label:'demo 1440x900 ZH r-attn-3'});
+      await checkSuggestionHeaderRow(page, 'd-attn-1', 'r-attn-1', {checkNoTruncate:true, label:'demo 1440x900 ZH r-attn-1'});
+      await page.locator('.comment-card[data-comment-id="d-attn-1"] [data-accept-source="r-attn-3"]').click();
+      await page.locator('.comment-card[data-comment-id="d-attn-1"] [data-accept-source="r-attn-3"].is-on').waitFor();
+      await page.waitForFunction(() => !document.querySelector('.comment-card[aria-busy="true"]'));
+      await checkSuggestionHeaderRow(page, 'd-eq-1', 'r-eq-1', {checkNoTruncate:true, label:'demo 1440x900 ZH r-eq-1'});
+      await page.locator('#btn-lang').click();
+      await textIs(page, '#btn-toggle-notes', 'Notes');
       const anchored = await page.evaluate(key => {
         const state = JSON.parse(localStorage.getItem(key));
         return state.comments.filter(comment => comment.anchorStatus === 'orphaned' ||
@@ -1124,6 +1893,7 @@ try {
       await checkMath(page);
       await checkPaperStructure(page);
       await checkSeededQuotes(page);
+      await checkFlushPopover(page, 'demo 1440x900');
       await textIs(page, '#flush-badge', '5');
       await page.locator('#btn-flush').click();
       await textIs(page, '#flush-counts', 'Accepted edits: 2 · Open threads: 3');
@@ -1148,7 +1918,7 @@ try {
       await equation.locator('.cc-title').click();
       const original = await equationBody.innerHTML();
       const proposal = equation.locator('[data-accept-source="r-eq-1"]');
-      assert.equal((await proposal.innerText()).trim(), 'Accept & Preview');
+      assert.equal((await proposal.innerText()).trim(), 'Accept');
       await proposal.click();
       await countIs(page, accepted, 3);
       await visible(page, '#eq-1 .paper-eq-body.ann-accepted .katex-display');
@@ -1165,7 +1935,11 @@ try {
       assert.equal(await equationBody.innerHTML(), original);
       await page.waitForFunction(() => !document.querySelector('.comment-card[aria-busy="true"]'));
 
-      await postNote(page, plainBlock, plainPhrase, 'Static selection');
+      const postedNote = await postNote(page, plainBlock, plainPhrase, 'Static selection');
+      await checkAvatarParity(page.locator('#user-avatar'), postedNote.locator('.cc-head .cc-avatar'), 'Demo You topbar/posted card');
+      await openUserMenu(page);
+      await checkAvatarParity(page.locator('#user-avatar'), page.locator('#user-menu-avatar'), 'Demo You topbar/menu');
+      await closeUserMenu(page);
       await page.reload();
       await page.getByText('Static selection', {exact:true}).waitFor();
       const editedState = await readDemoState(page);
@@ -1182,6 +1956,23 @@ try {
       await page.locator('#history-close').click();
       await page.locator('#btn-lang').click();
       await textIs(page, '#btn-toggle-notes', 'Notes');
+
+      // Single-row .cc-sug-head and zero button jump on nested replies (d-attn-1) and equation (d-eq-1) in EN & ZH
+      await checkSuggestionHeaderRow(page, 'd-attn-1', 'r-attn-3', {checkNoTruncate:true, label:'demo 1440x900 EN r-attn-3'});
+      await checkSuggestionHeaderRow(page, 'd-attn-1', 'r-attn-1', {checkNoTruncate:true, label:'demo 1440x900 EN r-attn-1'});
+      await page.locator('.comment-card[data-comment-id="d-attn-1"] [data-accept-source="r-attn-3"]').click();
+      await page.locator('.comment-card[data-comment-id="d-attn-1"] [data-accept-source="r-attn-3"].is-on').waitFor();
+      await page.waitForFunction(() => !document.querySelector('.comment-card[aria-busy="true"]'));
+      await checkSuggestionHeaderRow(page, 'd-eq-1', 'r-eq-1', {checkNoTruncate:true, label:'demo 1440x900 EN r-eq-1'});
+      await page.locator('#btn-lang').click();
+      await checkSuggestionHeaderRow(page, 'd-attn-1', 'r-attn-3', {checkNoTruncate:true, label:'demo 1440x900 ZH r-attn-3'});
+      await checkSuggestionHeaderRow(page, 'd-attn-1', 'r-attn-1', {checkNoTruncate:true, label:'demo 1440x900 ZH r-attn-1'});
+      await page.locator('.comment-card[data-comment-id="d-attn-1"] [data-accept-source="r-attn-3"]').click();
+      await page.locator('.comment-card[data-comment-id="d-attn-1"] [data-accept-source="r-attn-3"].is-on').waitFor();
+      await page.waitForFunction(() => !document.querySelector('.comment-card[aria-busy="true"]'));
+      await checkSuggestionHeaderRow(page, 'd-eq-1', 'r-eq-1', {checkNoTruncate:true, label:'demo 1440x900 ZH r-eq-1'});
+      await page.locator('#btn-lang').click();
+      await textIs(page, '#btn-toggle-notes', 'Notes');
       await page.locator('#demo-reset-btn').click();
       await textIs(page, '#toast', 'Demo restored');
       await countIs(page, '.comment-card', 5);
@@ -1195,23 +1986,224 @@ try {
     }, {viewport:{width:1440, height:900}, permissions:['clipboard-read','clipboard-write'], locale:'zh-CN'});
     console.log('PASS static /fineleaf/demo/ 1440×900: 4 panes, canvas and highlights, 5 anchored threads, 2 seeded acceptances, display equation accept and undo, footnote, persistence, export, reset');
 
+    // Demo passcode mode RBAC, sign-out/re-login, demo reset, and #code= share link
+    await checkedPage(async page => {
+      await page.goto(start + 'demo/');
+      await visible(page, '#app');
+      await openUserMenu(page);
+      await page.locator('#btn-logout').click();
+      await visible(page, '#auth-gate');
+      await page.locator('#auth-username').fill('Guest Reviewer');
+      await page.locator('#auth-passcode').fill('demo-reviewer');
+      await page.locator('#auth-submit').click();
+      await visible(page, '#app');
+      await openUserMenu(page);
+      await textIs(page, '#user-role-badge', 'Reviewer');
+      await textIs(page, '#user-mode-badge', 'Passcode');
+      assert.equal(await page.locator('#btn-share-links').isVisible(), false);
+      assert.equal(await page.locator('#btn-flush').isVisible(), false);
+      await closeUserMenu(page);
+      const eqThread = page.locator('.comment-card[data-comment-id="d-eq-1"]');
+      await eqThread.locator('.cc-title').click();
+      await countIs(page, '.comment-card[data-comment-id="d-eq-1"] [data-accept-source], .comment-card[data-comment-id="d-eq-1"] [data-act-dismiss]', 0);
+
+      await page.locator('#demo-reset-btn').click();
+      await textIs(page, '#toast', 'Demo restored');
+      await visible(page, '#btn-flush');
+      await openUserMenu(page);
+      await textIs(page, '#user-name-label', 'You');
+      await textIs(page, '#user-role-badge', 'Owner');
+      await textIs(page, '#user-mode-badge', 'Passcode');
+      await closeUserMenu(page);
+      const resetState = await readDemoState(page);
+      assert.equal('username' in resetState, false);
+      assert.equal('role' in resetState, false);
+      assert.equal(resetState.comments.find(c => c.id === 'd-attn-1').acceptedBy, 'You');
+    }, {viewport:{width:1440, height:900}});
+
+    // Multi-tab demo session isolation + unique actorId allocation per passcode login
+    await checkedPage(async page => {
+      await page.goto(start + 'demo/');
+      await visible(page, '#app');
+      await textIs(page, '#user-name-label', 'You');
+      await visible(page, '#btn-flush');
+
+      const tabErrors = [];
+      const attachGuards = extraPage => {
+        extraPage.on('pageerror', err => tabErrors.push('pageerror ' + err.message));
+        extraPage.on('console', msg => {
+          if (msg.type() === 'error') tabErrors.push('console ' + msg.text());
+        });
+        extraPage.on('requestfailed', req => tabErrors.push('failed ' + req.url() + ' ' + req.failure()?.errorText));
+        extraPage.on('response', res => {
+          if (res.status() >= 400) tabErrors.push(res.status() + ' ' + res.url());
+        });
+      };
+
+      const tab2 = await page.context().newPage();
+      const tab3 = await page.context().newPage();
+      tab2.setDefaultTimeout(9000);
+      tab3.setDefaultTimeout(9000);
+      attachGuards(tab2);
+      attachGuards(tab3);
+      try {
+        await tab2.goto(start + 'demo/#code=demo-reviewer');
+        await visible(tab2, '#auth-gate');
+        await visible(tab2, '#auth-share-notice');
+        assert.equal(tab2.url(), start + 'demo/');
+        assert.equal(await tab2.locator('#auth-passcode').inputValue(), 'demo-reviewer');
+        await tab2.locator('#auth-username').fill('Reviewer One');
+        await tab2.locator('#auth-submit').click();
+        await visible(tab2, '#app');
+        await openUserMenu(tab2);
+        await textIs(tab2, '#user-role-badge', 'Reviewer');
+        await textIs(tab2, '#user-mode-badge', 'Passcode');
+        assert.equal(await tab2.locator('#btn-share-links').isVisible(), false);
+        assert.equal(await tab2.locator('#btn-flush').isVisible(), false);
+        await closeUserMenu(tab2);
+
+        const r1Card = await postNote(tab2, plainBlock, plainPhrase, 'Reviewer one note');
+        await visible(tab2, '.comment-card[data-comment-id]');
+        assert.equal(await r1Card.locator('[data-act-edit]').count(), 1);
+        assert.equal(await r1Card.locator('[data-act-delete]').count(), 1);
+
+        const sharedDemoState = await readDemoState(tab2);
+        assert.equal('username' in sharedDemoState, false);
+        assert.equal('role' in sharedDemoState, false);
+
+        // Fresh tab without #code= still enters cleanly as You (Owner)
+        await tab3.goto(start + 'demo/');
+        await visible(tab3, '#app');
+        await textIs(tab3, '#user-name-label', 'You');
+        await visible(tab3, '#btn-flush');
+        await tab3.locator('.comment-card').filter({has:tab3.getByText('Reviewer one note', {exact:true})}).waitFor();
+
+        // Tab 1 stays You (Owner) across polling cycles even after Tab 2 logged in as Reviewer
+        await page.bringToFront();
+        await page.locator('.comment-card').filter({has:page.getByText('Reviewer one note', {exact:true})}).waitFor({timeout: 12000});
+        await textIs(page, '#user-name-label', 'You');
+        await visible(page, '#btn-flush');
+        await openUserMenu(page);
+        await textIs(page, '#user-role-badge', 'Owner');
+        assert.equal(await page.locator('#btn-share-links').isVisible(), true);
+        await closeUserMenu(page);
+
+        // Second passcode login gets a distinct actorId and cannot edit/delete Reviewer One's comment
+        await tab2.bringToFront();
+        await openUserMenu(tab2);
+        await tab2.locator('#btn-logout').click();
+        await visible(tab2, '#auth-gate');
+        await tab2.locator('#auth-username').fill('Reviewer Two');
+        await tab2.locator('#auth-passcode').fill('demo-reviewer');
+        await tab2.locator('#auth-submit').click();
+        await visible(tab2, '#app');
+
+        const r1OnTab2 = tab2.locator('.comment-card').filter({has:tab2.getByText('Reviewer one note', {exact:true})});
+        await r1OnTab2.locator('.cc-title').click();
+        assert.equal(await r1OnTab2.locator('[data-act-edit], [data-act-delete]').count(), 0);
+
+        const r2Card = await postNote(tab2, '#paper-body [data-block-id="p-sec-1-2"]', 'Recurrent models', 'Reviewer two note');
+        assert.equal(await r2Card.locator('[data-act-edit]').count(), 1);
+        assert.equal(await r2Card.locator('[data-act-delete]').count(), 1);
+
+        const demoCheck = await tab2.evaluate(async key => {
+          const state = JSON.parse(localStorage.getItem(key));
+          const c1 = state.comments.find(c => c.title === 'Reviewer one note');
+          const c2 = state.comments.find(c => c.title === 'Reviewer two note');
+          const { demoFetch } = await import('./demo-adapter.mjs');
+          const unauth = await demoFetch('./api/state');
+          const login3 = await (await demoFetch('./api/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username: 'Reviewer Three', passcode: 'demo-reviewer' }),
+          })).json();
+          const crossPatch = await demoFetch(`./api/comments/${encodeURIComponent(c1.id)}`, {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${login3.token}`,
+            },
+            body: JSON.stringify({ title: 'Cross-reviewer overwrite attempt' }),
+          });
+          return {
+            id1: c1?.author?.id || null,
+            id2: c2?.author?.id || null,
+            id3: login3.currentActorId,
+            unauthStatus: unauth.status,
+            unauthCode: (await unauth.json()).code,
+            crossStatus: crossPatch.status,
+            crossCode: (await crossPatch.json()).code,
+          };
+        }, demoStorageKey);
+        assert.ok(demoCheck.id1 && demoCheck.id2 && demoCheck.id3 &&
+          new Set([demoCheck.id1, demoCheck.id2, demoCheck.id3, 'demo']).size === 4,
+          `Expected distinct actorIds for separate demo logins: ${JSON.stringify(demoCheck)}`);
+        assert.equal(demoCheck.unauthStatus, 401);
+        assert.equal(demoCheck.unauthCode, 'ERR_UNAUTHORIZED');
+        assert.equal(demoCheck.crossStatus, 403);
+        assert.equal(demoCheck.crossCode, 'ERR_FORBIDDEN');
+      } finally {
+        await tab3.close().catch(() => {});
+        await tab2.close().catch(() => {});
+      }
+      assert.deepEqual(tabErrors, []);
+    }, {viewport:{width:1440, height:900}});
+    console.log('PASS demo passcode mode: per-tab session isolation, distinct actorIds, share links, Reviewer RBAC, reset to You/Owner, and #code= prefill');
+
     if (verifyDir) await capturePaperChecks(start + 'demo/', verifyDir);
 
-    for (const [width, height] of [[1280,800], [1024,768], [390,844]]) {
+    for (const [width, height] of [[1280,800], [1024,768], [900,700], [390,844]]) {
       await checkedPage(async page => {
         await page.goto(start + 'demo/');
         await visible(page, '#paper-stage');
+        if (width === 1280) {
+          await checkTopbarCentering(page, 'demo 1280x800');
+          await checkMenuViewportBounds(page, 'demo 1280x800');
+        }
+        if (width === 390) {
+          await checkMenuViewportBounds(page, 'demo 390x844');
+        }
         if (width > 900) {
           for (const selector of panes) await visible(page, selector);
           await visible(page, '#pdf-pages canvas');
           await visible(page, '#pdf-pages .pdf-highlight');
+          if (width === 1280 || width === 1024) {
+            await checkFlushPopover(page, `demo ${width}x${height}`);
+            const checkNoTruncate = width === 1280;
+            await checkSuggestionHeaderRow(page, 'd-attn-1', 'r-attn-3', {checkNoTruncate, label:`demo ${width}x${height} EN r-attn-3`});
+            await checkSuggestionHeaderRow(page, 'd-attn-1', 'r-attn-1', {checkNoTruncate, label:`demo ${width}x${height} EN r-attn-1`});
+            await page.locator('.comment-card[data-comment-id="d-attn-1"] [data-accept-source="r-attn-3"]').click();
+            await page.locator('.comment-card[data-comment-id="d-attn-1"] [data-accept-source="r-attn-3"].is-on').waitFor();
+            await page.waitForFunction(() => !document.querySelector('.comment-card[aria-busy="true"]'));
+            await checkSuggestionHeaderRow(page, 'd-eq-1', 'r-eq-1', {checkNoTruncate, label:`demo ${width}x${height} EN r-eq-1`});
+            await page.locator('#btn-lang').click();
+            await checkSuggestionHeaderRow(page, 'd-attn-1', 'r-attn-3', {checkNoTruncate, label:`demo ${width}x${height} ZH r-attn-3`});
+            await checkSuggestionHeaderRow(page, 'd-attn-1', 'r-attn-1', {checkNoTruncate, label:`demo ${width}x${height} ZH r-attn-1`});
+            await page.locator('.comment-card[data-comment-id="d-attn-1"] [data-accept-source="r-attn-3"]').click();
+            await page.locator('.comment-card[data-comment-id="d-attn-1"] [data-accept-source="r-attn-3"].is-on').waitFor();
+            await page.waitForFunction(() => !document.querySelector('.comment-card[aria-busy="true"]'));
+            await checkSuggestionHeaderRow(page, 'd-eq-1', 'r-eq-1', {checkNoTruncate, label:`demo ${width}x${height} ZH r-eq-1`});
+            await page.locator('#btn-lang').click();
+            await textIs(page, '#btn-toggle-notes', 'Notes');
+          }
         } else {
           await visible(page, '#btn-mobile-comments');
           await page.locator('#btn-mobile-comments').click();
           await visible(page, '.mobile-sheet-open #margin-pane');
-          await noOverflow(page, workspace);
-          await page.locator('#btn-close-sheet').click();
-          await visible(page, '#btn-mobile-comments');
+          if (width === 390) {
+            await checkFlushPopover(page, 'demo mobile 390x844', {allowAbove:true});
+            await visible(page, '.mobile-sheet-open #margin-pane');
+            await page.locator('#btn-flush').click();
+            await visible(page, '#flush-dialog[open]');
+            await page.locator('#btn-close-sheet').click();
+            await countIs(page, '#flush-dialog[open]', 0);
+            await visible(page, '#btn-mobile-comments');
+            await noOverflow(page, workspace);
+          } else {
+            await noOverflow(page, workspace);
+            await page.locator('#btn-close-sheet').click();
+            await visible(page, '#btn-mobile-comments');
+          }
           await page.locator('#btn-toggle-pdf').click();
           await visible(page, '#pdf-toolbar');
           const pane = await page.locator('#pdf-pane').boundingBox();

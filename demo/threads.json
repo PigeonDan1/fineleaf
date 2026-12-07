@@ -17,8 +17,8 @@
       "acceptedAt": "2026-12-06T10:19:00Z",
       "author": {
         "type": "ai",
-        "name": "Codex",
-        "model": "gpt-6.2-sol"
+        "name": "GPT-6.2 Astra",
+        "model": "gpt-6.2-astra"
       },
       "createdAt": "2026-12-06T10:12:00Z",
       "updatedAt": "2026-12-06T10:19:00Z",
@@ -38,8 +38,8 @@
           "id": "r-abs-opt1",
           "author": {
             "type": "ai",
-            "name": "Codex",
-            "model": "gpt-6.2-sol"
+            "name": "GPT-6.2 Astra",
+            "model": "gpt-6.2-astra"
           },
           "text": "Option 1 — explicit ratio anchored to Table 2 in readable prose:",
           "suggestion": "On the WMT 2014 English-to-French translation task, our model achieves a single-model state-of-the-art BLEU score of 41.8 after training for 3.5 days on eight GPUs—less than one quarter of the training cost of the best prior models.",
@@ -50,8 +50,8 @@
           "id": "r-abs-opt2",
           "author": {
             "type": "ai",
-            "name": "Codex",
-            "model": "gpt-6.2-sol"
+            "name": "GPT-6.2 Astra",
+            "model": "gpt-6.2-astra"
           },
           "text": "Option 2 — conservative wording without citing the numerical bound:",
           "suggestion": "On the WMT 2014 English-to-French translation task, our model achieves a single-model state-of-the-art BLEU score of 41.8 after training for 3.5 days on eight GPUs, far below the training cost of prior literature models.",
@@ -93,8 +93,8 @@
           "id": "r-eq-1",
           "author": {
             "type": "ai",
-            "name": "Claude",
-            "model": ""
+            "name": "Claude Opus 5.5",
+            "model": "claude-opus-5-5"
           },
           "text": "Switched to upright $\\operatorname{softmax}$ with auto-sized parentheses and $K^\\top$ so the fraction sits cleanly inside the delimiters.",
           "suggestion": "$$\\mathrm{Attention}(Q, K, V) = \\operatorname{softmax}\\!\\left(\\frac{QK^\\top}{\\sqrt{d_k}}\\right)V$$",
@@ -123,7 +123,7 @@
       "suggestion": "",
       "status": "accepted",
       "acceptedSource": "r-attn-3",
-      "acceptedBy": "Bob",
+      "acceptedBy": "You",
       "acceptedAt": "2026-12-06T10:43:00Z",
       "author": {
         "type": "user",
@@ -136,8 +136,8 @@
           "id": "r-attn-1",
           "author": {
             "type": "ai",
-            "name": "Gemini",
-            "model": ""
+            "name": "Gemini 4 Neon",
+            "model": "gemini-4-neon"
           },
           "text": "Added an explicit clause referencing unit variance alongside $\\operatorname{Var}(q \\cdot k) = d_k$:",
           "suggestion": "To counteract this effect and preserve unit variance when $\\operatorname{Var}(q \\cdot k) = d_k$, we scale the dot products by $\\frac{1}{\\sqrt{d_k}}$.",
@@ -159,8 +159,8 @@
           "id": "r-attn-3",
           "author": {
             "type": "ai",
-            "name": "Gemini",
-            "model": ""
+            "name": "Gemini 4 Neon",
+            "model": "gemini-4-neon"
           },
           "text": "Tightened to a concise clause linking variance growth in $d_k$ directly to the $\\frac{1}{\\sqrt{d_k}}$ factor:",
           "suggestion": "To counteract this variance growth with $d_k$, we scale the dot products by $\\frac{1}{\\sqrt{d_k}}$.",
@@ -193,8 +193,8 @@
       "acceptedAt": null,
       "author": {
         "type": "ai",
-        "name": "Reviewer Agent",
-        "model": ""
+        "name": "Gemini 4 Neon",
+        "model": "gemini-4-neon"
       },
       "createdAt": "2026-12-06T10:45:00Z",
       "updatedAt": "2026-12-06T10:49:00Z",
@@ -214,8 +214,8 @@
           "id": "r-fn-2",
           "author": {
             "type": "ai",
-            "name": "Reviewer Agent",
-            "model": ""
+            "name": "Gemini 4 Neon",
+            "model": "gemini-4-neon"
           },
           "text": "Explicitly scoped per-coordinate independence in the summation:",
           "suggestion": "With independent components $q_i, k_i$ ($i = 1, \\dots, d_k$), their dot product $q \\cdot k = \\sum_{i=1}^{d_k} q_i k_i$ has mean $0$ and variance $d_k$.",
@@ -248,8 +248,8 @@
       "acceptedAt": null,
       "author": {
         "type": "ai",
-        "name": "Codex",
-        "model": "gpt-6.2-sol"
+        "name": "GPT-6.2 Astra",
+        "model": "gpt-6.2-astra"
       },
       "createdAt": "2026-12-06T10:55:00Z",
       "updatedAt": "2026-12-06T10:58:00Z",
@@ -269,8 +269,8 @@
           "id": "r-res-2",
           "author": {
             "type": "ai",
-            "name": "Codex",
-            "model": "gpt-6.2-sol"
+            "name": "GPT-6.2 Astra",
+            "model": "gpt-6.2-astra"
           },
           "text": "Updated the En-Fr BLEU score to $41.8$ so Section 6.1 matches the Abstract and Table 2 while keeping $1/4$:",
           "suggestion": "On the WMT 2014 English-to-French translation task, our big model achieves a BLEU score of $41.8$, outperforming all previously published single models at less than $1/4$ the training cost of the previous state-of-the-art model.",

@@ -15,7 +15,7 @@ Each annotation in Fineleaf is a self-contained revision thread anchored to an e
 2. **Replies** (multi-turn discussion):
    - Any human collaborator or AI agent can reply with clarifications, alternative phrasings, or revised `suggestion` text.
 3. **Inline Acceptance Preview**:
-   - Clicking **Accept & Preview** on the root proposal or on any reply marks the thread `accepted` (`acceptedSource = "root" | replyId`) and renders the replacement inline in the manuscript without modifying `.tex` files yet.
+   - Clicking **Accept** on the root proposal or on any reply marks the thread `accepted` (`acceptedSource = "root" | replyId`) and renders the replacement inline in the manuscript without modifying `.tex` files yet.
    - Co-authors can toggle preview on/off (`Undo`) or switch between competing reply proposals at any time before syncing back to LaTeX.
 4. **Status Lifecycle**:
    - `open` → waiting for decision or agent/human response
@@ -65,7 +65,7 @@ Start a watcher in the local paper workspace. Configure the paper, local compile
 python3 src/cli/fineleaf.py watch
 ```
 
-In the web workspace, choose **Flush**. The dialog shows how many accepted edits and open threads the request will include. You can also write an instruction to send with the request or queue an instruction on its own. The toolbar shows when the request is queued or running. The owner can cancel a queued request and see the last result in the dialog.
+In the web workspace, choose **Flush** in the **Notes** header. Clicking **Flush** opens a confirmation popover showing how many accepted edits and open threads the request will include, optional instructions, active status, and a cancel action for queued requests. You can also write an instruction to send with the request or queue an instruction on its own. The **Notes** header shows when a request is queued or running, and the owner can see the last result in the popover.
 
 The watcher claims one request at a time. Before each run it writes the current review state to `data/live_pull.json` and passes the runner the thread IDs captured when the owner clicked **Flush**. The runner checks that the threads are still eligible, applies accepted edits locally, compiles the paper, publishes the updates, and replies to relevant open threads.
 

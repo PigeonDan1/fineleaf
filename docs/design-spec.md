@@ -44,19 +44,23 @@ Typography:
 
 ## 4-Pane Workspace & Controls
 
-1. **Topbar (`52px` sticky)**:
+1. **Topbar (`52px` sticky symmetric 3-column grid above `1020px`)**:
    - **Left**: Compact segmented pane toggles (`[TOC | PDF | Text | Notes]`) + `#sync-error` indicator (hidden when healthy).
-   - **Center**: Status filter pill group (`[All | Open | Accepted | Dismissed]` with live counts).
+   - **Center**: Status filter pill group (`[All | Open | Accepted | Dismissed]` with live counts), centered symmetrically across the full topbar width.
    - **Right**:
      - `#btn-history`: Clean clock-history icon button (`title="Revision History"`).
      - `#btn-download-pdf`: Clean download icon button (`title="Download PDF"`).
-     - `#btn-lang`: Compact `EN / 中` toggle button switching UI locale instantly without losing paper scroll or draft state.
-     - `#collaborators`: Stacked overlapping 25px circular initials showing **other currently online collaborators** (never yourself); hover shows full name.
-     - `#user-pill`: Current user avatar + display name + quick action (`Switch / Sign out` or `Edit name` in `none` mode).
-2. **Optional Demo Ribbon (`34px` slim bar, visible only when `window.FINELEAF_DEMO === true`)**:
+     - `#btn-lang`: Compact `EN / 中文` toggle button switching UI locale instantly without losing paper scroll or draft state.
+     - `#collaborators`: Stacked overlapping 25px circular initials showing **other currently online collaborators** (never yourself) with deterministic pastel colors; hover shows full name.
+     - `#user-menu-btn` (`#user-menu-wrap`): Compact user avatar + display name + chevron trigger opening a WAI-ARIA `#user-menu` popover with full identity metadata (`#user-role-badge`, `#user-mode-badge`) and mode-/role-matched actions (`Edit name` in `none`, `Share Links` / `Sign out` in `passcode`, `Manage Users` / `Share Links` / `Sign out` in `accounts`).
+2. **Notes Pane Header & Flush Popover (`#margin-pane .margin-header`)**:
+   - **Row 1 (`.margin-header-top`)**: Left `.margin-summary` (`NOTES` title + `#margin-count`), right `.margin-header-actions` holding Owner `#btn-flush` + `#flush-badge` (or collaborator `#flush-status` badge when active) and mobile sheet close button `#btn-close-sheet`.
+   - **Row 2 (`.margin-navigation`)**: Left-aligned `#btn-first-pending` and `#btn-next-pending` navigation buttons.
+   - **Confirmation Popover (`#flush-dialog.flush-popover`)**: Non-modal viewport-clamped popover anchored directly beneath `#btn-flush`, with two-step note entry / cancellation, outside-click dismissal, and `Escape` focus restoration.
+3. **Optional Demo Ribbon (`34px` slim bar, visible only when `window.FINELEAF_DEMO === true`)**:
    - Left: `DEMO` badge.
    - Right: `← Overview` link (`../`), `Reset Demo` button, and `GitHub` link.
-3. **Resizers & Overlay Scrollbars**:
+4. **Resizers & Overlay Scrollbars**:
    - Overleaf-style `7px` draggable splitters between visible panes (double-click or `Home` resets defaults).
    - Zero-layout-width translucent overlay scrollbars (`.scroll-thumb`) on TOC, PDF, Paper, and Margin Notes.
 
@@ -78,15 +82,17 @@ The auth gate uses a centered card with the paper title and a language toggle.
 - In `passcode` mode, users enter a display name and the passcode for their role.
 - In `accounts` mode, the gate shows a sign-in form for an email or username and password. When signup is enabled, a second tab offers account creation and shows an invite field when configured.
 
-The header displays the current role using localized labels. Reviewers can edit their own messages. Authors can also accept, undo, dismiss, and restore threads. Owners can moderate human messages and open **Share Links** to copy an Author or Reviewer link. The browser uses the same capability helpers as the server to render these controls.
+The header consolidates identity, role, auth mode, and account actions into `#user-menu-btn`. Reviewers can edit their own messages. Authors can also accept, undo, dismiss, and restore threads. Owners can moderate human messages, open **Share Links** to copy an Author or Reviewer link, and manage accounts in **Manage Users** (`accounts` mode). The browser uses the same capability helpers as the server to render these controls.
 
 On startup, a `#code=` fragment fills the passcode or signup invite field and shows a short notice. The app immediately removes the code from the URL and preserves navigation anchors on other links.
 
 ---
 
-## Model-Agnostic AI Reviewer Badge
+## Unified Avatars & Preset AI/Agent Vendor Badges
 
-Replace any hardcoded model-specific icon with a neutral slate/indigo `.cc-author-ai` pill featuring a crisp geometric nib-spark icon (`15x15`) + dynamic `author.name` (e.g., `Claude`, `Codex`, `Gemini`, `Reviewer Agent`). Never hardcode a single vendor model name in fallback strings (`AI Reviewer`).
+Human avatars across `#user-avatar`, `#user-menu-avatar`, `#collaborators`, thread cards (`.cc-avatar`), and `#users-dialog` share a unified `.avatar` base and a deterministic 8-tone pastel palette (`data-avatar-tone="0".."7"`) keyed by normalized display name so every person keeps the same color everywhere in the workspace.
+
+When `author.type === 'ai'`, `.cc-author-ai` renders an inline geometric vendor SVG (`viewBox="0 0 24 24"`, zero external requests) matched by `author.name` and `author.model` against 15 preset providers (`gemini`, `openai`, `claude`, `grok`, `muse`, `deepseek`, `qwen`, `kimi`, `llama`, `mistral`, `glm`, `minimax`, `doubao`, `cursor`, `copilot`) plus a neutral nib-spark `generic` fallback (`AI Reviewer`) for unrecognized agent names. Human authors never receive vendor logos.
 
 ---
 

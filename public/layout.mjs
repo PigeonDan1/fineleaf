@@ -3,8 +3,8 @@ import { bindTranslation } from "./i18n.mjs";
 const id = name => document.getElementById(name);
 const names = ['toc','pdf','text','notes'];
 const panes = {toc:id('toc-sidebar'),pdf:id('pdf-pane'),text:id('paper-stage'),notes:id('margin-pane')};
-const defaults = {toc:185,pdf:415,text:570,notes:290};
-const minimum = {toc:124,pdf:180,text:240,notes:204};
+const defaults = {toc:185,pdf:415,text:570,notes:310};
+const minimum = {toc:124,pdf:180,text:240,notes:240};
 const storageKey = 'fineleaf_layout_v1';
 
 export function reviewLayout(onChange, desktop = {toc:true,pdf:false,text:true,notes:true}) {

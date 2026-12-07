@@ -88,7 +88,7 @@ python3 src/cli/fineleaf.py push-pdf /path/to/main.pdf
 
 1. **Read & Sync**: Inspect rendered prose, math, and your compiled PDF in lockstep.
 2. **Annotate & Discuss**: Highlight any passage to start a thread; co-authors and AI agents iterate in multi-turn replies.
-3. **Accept & Preview**: Toggle **Accept & Preview** to verify replacement phrasing and KaTeX math inline before touching `.tex`.
+3. **Inline Preview**: Click **Accept** to verify proposed phrasing and KaTeX math inline before touching `.tex`.
 4. **Apply & Re-Anchor**: Your agent pulls accepted threads, edits local `.tex`, recompiles the PDF, and runs `push-paper --apply <ids>` + `push-pdf` to archive completed threads and re-anchor open ones.
 
 See [docs/workflow.md](./docs/workflow.md) for details.

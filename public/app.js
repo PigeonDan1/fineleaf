@@ -3,6 +3,8 @@ import { reviewLayout } from './layout.mjs';
 import { pdfViewer } from './pdf-view.mjs';
 import { domProjection, domRange, locate, selectionAnchor } from './anchors.mjs';
 import { paperNavigation } from './paper-links.mjs';
+import { applyHumanAvatar, buildAuthorMarkup } from './avatars.mjs';
+import { createMenu } from './menu.mjs';
 import { canEditEntry, canManageWorkspace, canResolveThreads, parseShareFragment } from './core/roles.mjs';
 import { applyTranslations, bindTranslation, currentLanguage, errorMessage, initializeLanguage, t, toggleLanguage } from './i18n.mjs';
 (() => {
@@ -15,10 +17,6 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     return code;
   }
   let shareCode = takeShareCode();
-  const AI_ICON = `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true">
-    <path d="M3 13l2-5 5-5 3 3-5 5-5 2zm0 0 5-5m2-5 1.5-1.5 3 3L13 6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
-    <circle cx="8" cy="8" r="1" fill="currentColor"/>
-  </svg>`;
   const demo = window.FINELEAF_DEMO === true;
   const demoAdapter = demo ? import('./demo-adapter.mjs') : null;
   let auth = demo ? null : loadAuth();
@@ -72,12 +70,21 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     overlayScrollbar($('toc-sidebar'), tocNav, 'toc'),
     overlayScrollbar($('margin-canvas'), null, 'notes'),
   ];
+  const flushDialog = $('flush-dialog');
+  const flushButton = $('btn-flush');
   const layout = reviewLayout(p => {
     viewer.layout(p);
     navigation.schedulePosition();
     scrollbars.forEach(schedule => schedule());
+    if (!p.notes) closeFlushPopover({ restoreFocus: false });
+    else if (flushDialog.open) positionFlushPopover();
   }, demo ? {toc:true, pdf:true, text:true, notes:true} : undefined);
   const marginCanvas = $('margin-canvas');
+  if (typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(() => {
+      if (flushDialog.open) positionFlushPopover();
+    }).observe($('margin-pane'));
+  }
   const firstPendingButton = $('btn-first-pending');
   const nextPendingButton = $('btn-next-pending');
   const selectionBtn = $('selection-btn');
@@ -185,14 +192,21 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     navigation.close();
     closeEditor();
     historyDrawer.hidden = true;
-    shareDialog.close();
-    resetFlushDialog();
-    flushRequest = null;
-    activeFlush = lastFlush = null;
+    lightbox.hidden = true;
+    userMenu.close({ restoreFocus: false });
     selectionBtn.hidden = true;
     syncGeneration++;
     clearTimeout(pollTimer);
     appEl.hidden = true;
+    resetShareDialog();
+    resetNameDialog();
+    resetUsersDialog();
+    resetFlushDialog();
+    flushRequest = null;
+    activeFlush = lastFlush = null;
+    onlineUsers = [];
+    $('collaborators').replaceChildren();
+    $('collaborators').hidden = true;
     authGate.hidden = false;
     showAuthError(code);
   }
@@ -279,7 +293,24 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     }
   });
 
-  $('btn-logout').addEventListener('click', () => {
+  const userMenu = createMenu({
+    wrap: $('user-menu-wrap'),
+    button: $('user-menu-btn'),
+    menu: $('user-menu'),
+  });
+
+  function restoreFocusToMenuButton() {
+    if (auth && !appEl.hidden) {
+      $('user-menu-btn')?.focus({ preventScroll: true });
+    }
+  }
+
+  function showMenuDialog(dialog) {
+    restoreFocusToMenuButton();
+    dialog.showModal();
+  }
+
+  function signOut(toastKey = '') {
     shareCode = null;
     saveAuth(null);
     authForm.reset();
@@ -287,35 +318,80 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     authTab = 'login';
     configureAuth();
     showAuthGate();
-  });
+    if (toastKey) toast(toastKey);
+  }
+
+  $('btn-logout').addEventListener('click', () => signOut());
 
   function renderIdentity() {
-    const name = $('user-name-label');
-    name.textContent = auth.currentUser;
-    $('user-avatar').textContent = [...auth.currentUser][0]?.toLocaleUpperCase() || '';
-    const pill = $('user-pill');
-    pill.dataset.role = auth.currentRole;
-    bindTranslation($('user-role-badge'), '', auth.currentRole);
-    $('btn-share-links').hidden = !canManageWorkspace(auth.currentRole);
-    $('btn-edit-name').hidden = config.authMode !== 'none';
-    $('btn-logout').hidden = config.authMode === 'none';
+    const name = auth.currentUser;
+    $('user-name-label').textContent = name;
+    $('user-menu-name').textContent = name;
+    applyHumanAvatar($('user-avatar'), name);
+    applyHumanAvatar($('user-menu-avatar'), name);
+    const roleBadge = $('user-role-badge');
+    roleBadge.dataset.role = auth.currentRole;
+    bindTranslation(roleBadge, '', auth.currentRole);
+    const modeKey = { none: 'modeNone', passcode: 'modePasscode', accounts: 'modeAccounts' }[config.authMode] || 'modeNone';
+    bindTranslation($('user-mode-badge'), '', modeKey);
+
+    const isOwner = canManageWorkspace(auth.currentRole);
+    const showEditName = config.authMode === 'none';
+    const showManageUsers = config.authMode === 'accounts' && isOwner;
+    const showShareLinks = config.authMode !== 'none' && isOwner;
+    const showLogout = config.authMode !== 'none';
+
+    $('btn-edit-name').hidden = !showEditName;
+    $('btn-manage-users').hidden = !showManageUsers;
+    $('btn-share-links').hidden = !showShareLinks;
+    $('btn-logout').hidden = !showLogout;
+    $('user-menu-signout-sep').hidden = !showLogout || !(showEditName || showManageUsers || showShareLinks);
+
+    if (!showManageUsers && usersDialog.open) resetUsersDialog();
+    if (!showShareLinks && shareDialog.open) resetShareDialog();
+    if (!showEditName && nameDialog.open) resetNameDialog();
+    userMenu.reposition();
     renderFlush();
   }
 
   const shareDialog = $('share-links-dialog');
+  const shareHint = $('share-links-hint');
   const shareList = $('share-links-list');
-  shareDialog.addEventListener('close', () => shareList.replaceChildren());
+  let shareGeneration = 0;
+
+  function clearShareDialog() {
+    shareList.replaceChildren();
+    shareHint.hidden = true;
+    delete shareHint.dataset.i18n;
+    shareHint.textContent = '';
+  }
+
+  function resetShareDialog() {
+    shareGeneration++;
+    shareDialog.close();
+    clearShareDialog();
+  }
+
+  shareDialog.addEventListener('close', () => {
+    shareGeneration++;
+    clearShareDialog();
+    restoreFocusToMenuButton();
+  });
+
   $('btn-share-links').addEventListener('click', async event => {
     const button = event.currentTarget;
     const session = auth;
+    const generation = ++shareGeneration;
     button.disabled = true;
     try {
       const { links } = await api('./api/admin/share-links');
-      if (auth !== session) return;
+      if (auth !== session || generation !== shareGeneration) return;
+      clearShareDialog();
+      bindTranslation(shareHint, '', config.authMode === 'accounts' ? 'shareInviteHint' : 'sharePasscodeHint');
+      shareHint.hidden = false;
       if (!links.length) {
         const message = document.createElement('p');
-        const key = config.authMode === 'accounts' ? 'shareNoInvites' :
-          config.authMode === 'passcode' ? 'shareNoPasscodes' : 'shareLocalOnly';
+        const key = config.authMode === 'accounts' ? 'shareNoInvites' : 'shareNoPasscodes';
         bindTranslation(message, '', key);
         shareList.append(message);
       }
@@ -327,7 +403,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
         copy.type = 'button';
         copy.className = 'btn-ghost btn-sm';
         bindTranslation(copy, '', 'copyLink');
-        bindTranslation(copy, 'aria-label', 'copyRoleLink', {role: t(role)});
+        bindTranslation(copy, 'aria-label', 'copyRoleLink', { role: { key: role } });
         copy.addEventListener('click', async () => {
           try {
             await navigator.clipboard.writeText(location.origin + location.pathname + fragment);
@@ -339,16 +415,14 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
         row.append(label, copy);
         shareList.append(row);
       }
-      shareDialog.showModal();
+      showMenuDialog(shareDialog);
     } catch (error) {
-      if (auth === session) toast(error.code || 'ERR_INTERNAL');
+      if (auth === session && generation === shareGeneration) toast(error.code || 'ERR_INTERNAL');
     } finally {
       button.disabled = false;
     }
   });
 
-  const flushDialog = $('flush-dialog');
-  const flushButton = $('btn-flush');
   let activeFlush = null, lastFlush = null, flushRequest = null, flushEpoch = 0;
   let flushCounts = { accepted: 0, open: 0 };
 
@@ -362,8 +436,65 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     }
   }
 
+  function positionFlushPopover() {
+    if (!flushDialog.open) return;
+    const btnRect = flushButton.getBoundingClientRect();
+    if (flushButton.hidden || btnRect.width === 0 || btnRect.height === 0) {
+      closeFlushPopover({ restoreFocus: false });
+      return;
+    }
+    const margin = 8;
+    const gap = 6;
+    const vw = document.documentElement.clientWidth;
+    const vh = document.documentElement.clientHeight;
+    flushDialog.style.maxHeight = '';
+    const popRect = flushDialog.getBoundingClientRect();
+    const left = Math.max(margin, Math.min(btnRect.right - popRect.width, vw - margin - popRect.width));
+    const spaceBelow = Math.max(0, vh - margin - (btnRect.bottom + gap));
+    const spaceAbove = Math.max(0, btnRect.top - gap - margin);
+    let top;
+    if (popRect.height <= spaceBelow || spaceBelow >= spaceAbove) {
+      const maxH = Math.max(120, Math.floor(spaceBelow));
+      flushDialog.style.maxHeight = `${maxH}px`;
+      const actualH = Math.min(popRect.height, maxH);
+      top = Math.max(margin, Math.min(btnRect.bottom + gap, vh - margin - actualH));
+    } else {
+      const maxH = Math.max(120, Math.floor(spaceAbove));
+      flushDialog.style.maxHeight = `${maxH}px`;
+      const clampedH = Math.min(flushDialog.getBoundingClientRect().height, maxH);
+      top = Math.max(margin, btnRect.top - gap - clampedH);
+    }
+    flushDialog.style.left = `${Math.round(left)}px`;
+    flushDialog.style.top = `${Math.round(top)}px`;
+  }
+
+  function closeFlushPopover({ restoreFocus = false } = {}) {
+    flushButton.setAttribute('aria-expanded', 'false');
+    if (flushDialog.open) flushDialog.close();
+    if (restoreFocus && !flushButton.hidden && !flushButton.disabled && flushButton.offsetParent !== null) {
+      flushButton.focus({ preventScroll: true });
+    }
+  }
+
+  function openFlushPopover() {
+    if (!canManageWorkspace(auth?.currentRole)) return;
+    userMenu.close({ restoreFocus: false });
+    $('flush-note').value = '';
+    showFlushError();
+    flushDialog.show();
+    flushButton.setAttribute('aria-expanded', 'true');
+    renderFlush();
+    if (!$('flush-note-field').hidden && !$('flush-note').disabled) {
+      $('flush-note').focus({ preventScroll: true });
+    } else if (!$('flush-cancel').hidden && !$('flush-cancel').disabled) {
+      $('flush-cancel').focus({ preventScroll: true });
+    } else {
+      $('flush-close').focus({ preventScroll: true });
+    }
+  }
+
   function resetFlushDialog() {
-    flushDialog.close();
+    closeFlushPopover({ restoreFocus: false });
     $('flush-note').value = '';
     $('flush-result').textContent = '';
     showFlushError();
@@ -402,6 +533,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     $('flush-submit').hidden = !!status;
     $('flush-cancel').hidden = status !== 'queued';
     for (const id of ['flush-submit', 'flush-cancel', 'flush-note']) $(id).disabled = !!flushRequest;
+    positionFlushPopover();
   }
 
   function syncFlushState(state) {
@@ -410,14 +542,12 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     renderFlush();
   }
 
+  flushDialog.addEventListener('close', () => flushButton.setAttribute('aria-expanded', 'false'));
   flushButton.addEventListener('click', () => {
-    if (!canManageWorkspace(auth?.currentRole)) return;
-    $('flush-note').value = '';
-    showFlushError();
-    flushDialog.showModal();
-    renderFlush();
+    if (flushDialog.open) closeFlushPopover({ restoreFocus: false });
+    else openFlushPopover();
   });
-  $('flush-close').addEventListener('click', () => flushDialog.close());
+  $('flush-close').addEventListener('click', () => closeFlushPopover({ restoreFocus: true }));
   $('flush-form').addEventListener('submit', event => {
     event.preventDefault();
     if (!activeFlush) changeFlush();
@@ -425,6 +555,29 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
   $('flush-cancel').addEventListener('click', () => {
     if (activeFlush?.status === 'queued') changeFlush(activeFlush.id);
   });
+  $('user-menu-btn').addEventListener('keydown', (event) => {
+    if (flushDialog.open && ['Enter', ' ', 'ArrowDown', 'ArrowUp'].includes(event.key)) {
+      closeFlushPopover({ restoreFocus: false });
+    }
+  });
+  document.addEventListener('pointerdown', (event) => {
+    if (flushDialog.open && !flushDialog.contains(event.target) && !flushButton.contains(event.target)) {
+      closeFlushPopover({ restoreFocus: false });
+    }
+  }, true);
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && flushDialog.open) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeFlushPopover({ restoreFocus: true });
+    }
+  }, true);
+  window.addEventListener('resize', () => {
+    if (flushDialog.open) positionFlushPopover();
+  });
+  window.addEventListener('scroll', (event) => {
+    if (flushDialog.open && !flushDialog.contains(event.target)) positionFlushPopover();
+  }, true);
 
   async function changeFlush(id) {
     if (flushRequest || !canManageWorkspace(auth?.currentRole)) return;
@@ -439,7 +592,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
       if (auth !== session) return;
       flushEpoch++;
       activeFlush = id ? null : result.flush;
-      flushDialog.close();
+      closeFlushPopover({ restoreFocus: true });
     } catch (error) {
       if (auth !== session) return;
       const code = error.code || 'ERR_INTERNAL';
@@ -454,10 +607,18 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
   }
 
   const nameDialog = $('name-dialog');
+  function resetNameDialog() {
+    nameDialog.close();
+    $('name-input').value = '';
+  }
+  nameDialog.addEventListener('close', () => {
+    $('name-input').value = '';
+    restoreFocusToMenuButton();
+  });
   $('btn-edit-name').addEventListener('click', () => {
     const input = $('name-input');
     input.value = auth.currentUser;
-    nameDialog.showModal();
+    showMenuDialog(nameDialog);
     input.select();
   });
   $('name-cancel').addEventListener('click', () => nameDialog.close());
@@ -467,7 +628,9 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     button.disabled = true;
     try {
       await signIn('guest', {username:$('name-input').value});
+      if (!auth || config?.authMode !== 'none') return;
       const state = await api('./api/state');
+      if (!auth || config?.authMode !== 'none') return;
       renderIdentity();
       renderPresence(state.onlineUsers);
       updatePendingButtons();
@@ -476,6 +639,340 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
       toast(error.code || 'ERR_INTERNAL');
     } finally {
       button.disabled = false;
+    }
+  });
+
+  const usersDialog = $('users-dialog');
+  const usersError = $('users-error');
+  const usersSummary = $('users-summary');
+  const usersList = $('users-list');
+  const usersAddForm = $('users-add-form');
+  let usersGeneration = 0;
+  let usersData = [];
+  let usersRowPanel = null;
+  let usersErrorCode = '';
+
+  function showUsersError(code = '') {
+    usersErrorCode = code;
+    usersError.hidden = !code;
+    usersError.textContent = code ? errorMessage({ code }) : '';
+  }
+
+  function clearUsersDialogState() {
+    usersData = [];
+    usersRowPanel = null;
+    usersAddForm.reset();
+    $('users-new-role').value = 'reviewer';
+    $('users-add-submit').disabled = false;
+    for (const input of usersDialog.querySelectorAll('input[type="password"]')) input.value = '';
+    usersList.replaceChildren();
+    showUsersError();
+  }
+
+  function resetUsersDialog() {
+    usersGeneration++;
+    usersDialog.close();
+    clearUsersDialogState();
+  }
+
+  function renderUsersSummary() {
+    const key = !config.allowSignup ? 'usersSignupDisabled'
+      : config.inviteRequired ? 'usersSignupInvite' : 'usersSignupOpen';
+    bindTranslation(usersSummary, '', key);
+  }
+
+  function toggleRowPanel(id, mode) {
+    usersRowPanel = usersRowPanel?.id === id && usersRowPanel.mode === mode ? null : { id, mode };
+    showUsersError();
+    renderUsersList();
+    if (usersRowPanel?.mode === 'password') {
+      usersList.querySelector(`.user-row[data-user-id="${CSS.escape(id)}"] input[type="password"]`)?.focus();
+    }
+  }
+
+  async function patchUser(user, payload, toastKey, control) {
+    const session = auth;
+    const generation = usersGeneration;
+    showUsersError();
+    if (control) control.disabled = true;
+    try {
+      const result = await api(`./api/admin/users/${encodeURIComponent(user.id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      });
+      if (auth !== session) return;
+      if (payload.password !== undefined && user.id === session.currentActorId) {
+        signOut('passwordUpdatedSignIn');
+        return;
+      }
+      if (generation !== usersGeneration || !usersDialog.open) return;
+      if (result.user) {
+        usersData = usersData.map(item => (item.id === result.user.id ? result.user : item));
+      }
+      usersRowPanel = null;
+      renderUsersList();
+      toast(toastKey);
+    } catch (error) {
+      if (auth === session && generation === usersGeneration && usersDialog.open) {
+        showUsersError(error.code || 'ERR_INTERNAL');
+        renderUsersList();
+      }
+    } finally {
+      if (control && auth === session && generation === usersGeneration) control.disabled = false;
+    }
+  }
+
+  async function transferOwnership(user, control) {
+    const session = auth;
+    const generation = usersGeneration;
+    showUsersError();
+    if (control) control.disabled = true;
+    try {
+      await api(`./api/admin/users/${encodeURIComponent(user.id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ transferOwner: true }),
+      });
+      if (auth !== session) return;
+      signOut('ownerTransferredSignIn');
+    } catch (error) {
+      if (auth === session && generation === usersGeneration && usersDialog.open) {
+        showUsersError(error.code || 'ERR_INTERNAL');
+      }
+    } finally {
+      if (control && auth === session && generation === usersGeneration) control.disabled = false;
+    }
+  }
+
+  async function deleteUser(user, control) {
+    const session = auth;
+    const generation = usersGeneration;
+    showUsersError();
+    if (control) control.disabled = true;
+    try {
+      await api(`./api/admin/users/${encodeURIComponent(user.id)}`, { method: 'DELETE' });
+      if (auth !== session || generation !== usersGeneration || !usersDialog.open) return;
+      usersData = usersData.filter(item => item.id !== user.id);
+      usersRowPanel = null;
+      renderUsersList();
+      toast('accountDeleted');
+    } catch (error) {
+      if (auth === session && generation === usersGeneration && usersDialog.open) {
+        showUsersError(error.code || 'ERR_INTERNAL');
+      }
+    } finally {
+      if (control && auth === session && generation === usersGeneration) control.disabled = false;
+    }
+  }
+
+  function buildUserRow(user) {
+    const row = document.createElement('div');
+    row.className = 'user-row';
+    row.dataset.userId = user.id;
+
+    const main = document.createElement('div');
+    main.className = 'user-row-main';
+
+    const info = document.createElement('div');
+    info.className = 'user-row-info';
+    const avatar = document.createElement('span');
+    avatar.className = 'avatar user-row-avatar';
+    avatar.setAttribute('aria-hidden', 'true');
+    applyHumanAvatar(avatar, user.username);
+
+    const meta = document.createElement('div');
+    meta.className = 'user-row-meta';
+    const nameLine = document.createElement('div');
+    nameLine.className = 'user-row-name-line';
+    const nameEl = document.createElement('span');
+    nameEl.className = 'user-row-name';
+    nameEl.textContent = user.username;
+    nameLine.append(nameEl);
+
+    if (user.id === auth?.currentActorId) {
+      const youTag = document.createElement('span');
+      youTag.className = 'user-you-tag';
+      bindTranslation(youTag, '', 'youTag');
+      nameLine.append(youTag);
+    }
+    meta.append(nameLine);
+
+    if (user.email) {
+      const sub = document.createElement('div');
+      sub.className = 'user-row-sub';
+      sub.textContent = user.email;
+      meta.append(sub);
+    }
+    info.append(avatar, meta);
+
+    const controls = document.createElement('div');
+    controls.className = 'user-row-controls';
+
+    const mkBtn = (labelKey, className, onClick) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = className;
+      bindTranslation(btn, '', labelKey);
+      btn.addEventListener('click', () => onClick(btn));
+      return btn;
+    };
+
+    if (user.role === 'owner') {
+      const badge = document.createElement('span');
+      badge.className = 'user-role-badge';
+      badge.dataset.role = 'owner';
+      bindTranslation(badge, '', 'owner');
+      controls.append(badge, mkBtn('resetPassword', 'btn-ghost btn-xs', () => toggleRowPanel(user.id, 'password')));
+    } else {
+      const roleSelect = document.createElement('select');
+      roleSelect.className = 'user-role-select';
+      bindTranslation(roleSelect, 'aria-label', 'roleForUser', { name: user.username });
+      for (const roleOption of ['reviewer', 'author']) {
+        const option = document.createElement('option');
+        option.value = roleOption;
+        bindTranslation(option, '', roleOption);
+        roleSelect.append(option);
+      }
+      roleSelect.value = user.role;
+      roleSelect.addEventListener('change', () => {
+        if (roleSelect.value !== user.role) patchUser(user, { role: roleSelect.value }, 'accountRoleUpdated', roleSelect);
+      });
+      controls.append(
+        roleSelect,
+        mkBtn('resetPassword', 'btn-ghost btn-xs', () => toggleRowPanel(user.id, 'password')),
+        mkBtn('revokeSessions', 'btn-ghost btn-xs', btn => patchUser(user, { revoke: true }, 'sessionsRevoked', btn)),
+        mkBtn('makeOwner', 'btn-ghost btn-xs', () => toggleRowPanel(user.id, 'transfer')),
+        mkBtn('delete', 'btn-ghost btn-xs btn-danger-ghost', () => toggleRowPanel(user.id, 'delete')),
+      );
+    }
+
+    main.append(info, controls);
+    row.append(main);
+
+    if (usersRowPanel?.id === user.id) {
+      if (usersRowPanel.mode === 'password') {
+        const form = document.createElement('form');
+        form.className = 'user-inline-panel user-password-form';
+        const input = document.createElement('input');
+        input.type = 'password';
+        input.minLength = 8;
+        input.maxLength = 1024;
+        input.required = true;
+        input.autocomplete = 'new-password';
+        bindTranslation(input, 'placeholder', 'newPasswordPlaceholder');
+        bindTranslation(input, 'aria-label', 'resetPassword');
+        const submit = document.createElement('button');
+        submit.type = 'submit';
+        submit.className = 'btn-primary btn-xs';
+        bindTranslation(submit, '', 'save');
+        const cancel = mkBtn('cancel', 'btn-ghost btn-xs', () => toggleRowPanel(user.id, 'password'));
+        form.addEventListener('submit', event => {
+          event.preventDefault();
+          patchUser(user, { password: input.value }, 'passwordReset', submit);
+        });
+        form.append(input, submit, cancel);
+        row.append(form);
+      } else {
+        const isDelete = usersRowPanel.mode === 'delete';
+        const panel = document.createElement('div');
+        panel.className = `user-inline-panel user-confirm-panel${isDelete ? ' user-confirm-danger' : ''}`;
+        const text = document.createElement('p');
+        text.className = 'user-confirm-text';
+        bindTranslation(text, '', isDelete ? 'confirmDeleteAccount' : 'confirmTransfer', { name: user.username });
+        const actions = document.createElement('div');
+        actions.className = 'user-confirm-actions';
+        const cancel = mkBtn('cancel', 'btn-ghost btn-xs', () => toggleRowPanel(user.id, usersRowPanel.mode));
+        const confirm = mkBtn(
+          isDelete ? 'confirmDeleteBtn' : 'confirmTransferBtn',
+          isDelete ? 'btn-danger btn-xs' : 'btn-primary btn-xs',
+          btn => (isDelete ? deleteUser(user, btn) : transferOwnership(user, btn)),
+        );
+        actions.append(cancel, confirm);
+        panel.append(text, actions);
+        row.append(panel);
+      }
+    }
+
+    return row;
+  }
+
+  function renderUsersList() {
+    if (!usersData.length) {
+      const empty = document.createElement('p');
+      empty.className = 'empty-notes';
+      bindTranslation(empty, '', 'noAccounts');
+      usersList.replaceChildren(empty);
+      return;
+    }
+    usersList.replaceChildren(...usersData.map(buildUserRow));
+  }
+
+  usersDialog.addEventListener('close', () => {
+    usersGeneration++;
+    clearUsersDialogState();
+    restoreFocusToMenuButton();
+  });
+  $('users-close').addEventListener('click', () => usersDialog.close());
+  $('users-close-x').addEventListener('click', () => usersDialog.close());
+
+  $('btn-manage-users').addEventListener('click', async () => {
+    if (config?.authMode !== 'accounts' || !canManageWorkspace(auth?.currentRole)) return;
+    const session = auth;
+    const generation = ++usersGeneration;
+    clearUsersDialogState();
+    renderUsersSummary();
+    const loading = document.createElement('p');
+    loading.className = 'empty-notes';
+    bindTranslation(loading, '', 'loading');
+    usersList.replaceChildren(loading);
+    showMenuDialog(usersDialog);
+    try {
+      const data = await api('./api/admin/users');
+      if (auth !== session || generation !== usersGeneration || !usersDialog.open) return;
+      const fetched = data.users || [];
+      const fetchedIds = new Set(fetched.map(item => item.id));
+      usersData = [...fetched, ...usersData.filter(item => !fetchedIds.has(item.id))];
+      renderUsersList();
+    } catch (error) {
+      if (auth === session && generation === usersGeneration && usersDialog.open) {
+        if (usersData.length) renderUsersList();
+        else usersList.replaceChildren();
+        showUsersError(error.code || 'ERR_INTERNAL');
+      }
+    }
+  });
+
+  usersAddForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    const submit = $('users-add-submit');
+    if (submit.disabled || config?.authMode !== 'accounts' || !canManageWorkspace(auth?.currentRole)) return;
+    const session = auth;
+    const generation = usersGeneration;
+    const username = $('users-new-username').value.trim();
+    const email = $('users-new-email').value.trim();
+    const password = $('users-new-password').value;
+    const role = $('users-new-role').value;
+    showUsersError();
+    submit.disabled = true;
+    try {
+      const result = await api('./api/admin/users', {
+        method: 'POST',
+        body: JSON.stringify({ username, ...(email ? { email } : {}), password, role }),
+      });
+      if (auth !== session || generation !== usersGeneration || !usersDialog.open) return;
+      if (result.user) {
+        usersData = [...usersData.filter(item => item.id !== result.user.id), result.user];
+      }
+      usersAddForm.reset();
+      $('users-new-role').value = 'reviewer';
+      usersRowPanel = null;
+      renderUsersList();
+      toast('accountCreated');
+    } catch (error) {
+      if (auth === session && generation === usersGeneration && usersDialog.open) {
+        showUsersError(error.code || 'ERR_INTERNAL');
+      }
+    } finally {
+      if (auth === session && generation === usersGeneration) submit.disabled = false;
     }
   });
 
@@ -767,17 +1264,35 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
       });
   }
 
+  function normalizePresenceEntry(entry) {
+    if (typeof entry === 'string') return { name: entry, role: '' };
+    if (entry && typeof entry.name === 'string') {
+      return { name: entry.name, role: typeof entry.role === 'string' ? entry.role : '' };
+    }
+    return null;
+  }
+
   function renderPresence(users = []) {
-    const others = users.filter(name => name && name !== auth?.currentUser);
-    if (others.length === onlineUsers.length && others.every((name, i) => name === onlineUsers[i])) return;
+    const others = users
+      .map(normalizePresenceEntry)
+      .filter(entry => entry && entry.name && entry.name !== auth?.currentUser);
+    if (others.length === onlineUsers.length &&
+        others.every((entry, i) => entry.name === onlineUsers[i].name && entry.role === onlineUsers[i].role)) return;
     onlineUsers = others;
     const group = $('collaborators');
-    group.replaceChildren(...others.map(name => {
+    group.replaceChildren(...others.map(({ name, role }) => {
       const chip = document.createElement('span');
-      chip.className = 'collaborator';
-      chip.title = name;
-      chip.setAttribute('aria-label', name);
-      chip.textContent = Array.from(name)[0].toLocaleUpperCase();
+      chip.className = 'avatar collaborator';
+      chip.dataset.collaboratorName = name;
+      if (role) {
+        chip.dataset.role = role;
+        bindTranslation(chip, 'title', 'collaboratorWithRole', { name, role: { key: role } });
+        bindTranslation(chip, 'aria-label', 'collaboratorWithRole', { name, role: { key: role } });
+      } else {
+        chip.title = name;
+        chip.setAttribute('aria-label', name);
+      }
+      applyHumanAvatar(chip, name);
       return chip;
     }));
     group.hidden = !others.length;
@@ -1240,11 +1755,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
   }
 
   function buildAuthorHtml(author) {
-    if (author && author.type === 'ai') {
-      return `<span class="cc-author cc-author-ai">${AI_ICON}<span>${escapeHtml(author.name || t('aiReviewer'))}</span></span>`;
-    }
-    const name = (author && author.name) || t('anonymous');
-    return `<span class="cc-author cc-author-user"><span class="cc-avatar">${escapeHtml(name.slice(0, 1).toUpperCase())}</span><span>${escapeHtml(name)}</span></span>`;
+    return buildAuthorMarkup(author, { fallbackHuman: t('anonymous'), fallbackAi: t('aiReviewer') });
   }
 
   function statusBadge(status) {
@@ -1384,9 +1895,9 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
       <div class="cc-head">
         ${buildAuthorHtml(c.author)}
         <div class="cc-tags">
+          ${statusBadge(c.status)}
           ${c.category ? `<span class="pill pill-cat">${escapeHtml(c.category === 'Comment' ? t('commentCategory') : c.category)}</span>` : ''}
           ${c.anchorStatus === 'orphaned' ? `<span class="pill pill-dismissed">${t('orphaned')}</span>` : ''}
-          ${statusBadge(c.status)}
         </div>
       </div>
       ${c.title ? `<div class="cc-title">${escapeHtml(c.title)}</div>` : ''}
@@ -2035,6 +2546,12 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
   function switchLanguage() {
     toggleLanguage();
     showAuthError(authErrorCode);
+    showUsersError(usersErrorCode);
+    if (usersDialog.open) {
+      renderUsersSummary();
+      renderUsersList();
+    }
+    userMenu.reposition();
     if (!paperData) return;
     const form = document.activeElement?.closest('[data-reply-form]');
     const focusName = form && document.activeElement.name;
@@ -2095,7 +2612,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
       updatePaperMetadata();
       $('demo-ribbon').hidden = !demo;
       if (auth?.authMode !== config.authMode) saveAuth(null);
-      if (config.authMode === 'none' && !auth) await signIn('guest', {});
+      if ((config.authMode === 'none' || (demo && !shareCode)) && !auth) await signIn('guest', {});
       if (auth) {
         await enterWorkspace();
         shareCode = null;

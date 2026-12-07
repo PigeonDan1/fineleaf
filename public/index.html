@@ -97,11 +97,6 @@
       </div>
 
       <div class="topbar-right">
-        <button type="button" id="btn-flush" class="btn-ghost flush-button" aria-haspopup="dialog" hidden>
-          <span id="flush-label" data-i18n="flush"></span>
-          <span id="flush-badge" class="flush-badge"></span>
-        </button>
-        <span id="flush-status" class="flush-status" role="status" hidden></span>
         <button type="button" id="btn-history" class="icon-btn" data-i18n-title="history" data-i18n-aria-label="history">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5v5h5"/><path d="M3.5 10a8.5 8.5 0 1 1 .8 6"/><path d="M12 7v5l3.5 2"/></svg>
         </button>
@@ -110,13 +105,30 @@
         </button>
         <button type="button" id="btn-lang" class="lang-toggle" data-i18n="language" data-i18n-aria-label="switchLanguage" data-i18n-title="switchLanguage"></button>
         <div id="collaborators" data-i18n-aria-label="collaborators" role="group" hidden></div>
-        <div class="user-pill" id="user-pill">
-          <span class="user-avatar" id="user-avatar" aria-hidden="true"></span>
-          <span id="user-name-label"></span>
-          <span id="user-role-badge" class="user-role-badge"></span>
-          <button id="btn-share-links" class="logout-btn" type="button" data-i18n="shareLinks" hidden></button>
-          <button id="btn-edit-name" class="logout-btn" data-i18n="editName" hidden></button>
-          <button id="btn-logout" class="logout-btn" data-i18n="signOut"></button>
+        <div class="user-menu-wrap" id="user-menu-wrap">
+          <button type="button" id="user-menu-btn" class="user-pill" aria-haspopup="menu" aria-expanded="false" aria-controls="user-menu">
+            <span class="avatar user-avatar" id="user-avatar" aria-hidden="true"></span>
+            <span id="user-name-label"></span>
+            <svg class="user-menu-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
+          </button>
+          <div id="user-menu" class="user-menu" role="menu" aria-labelledby="user-menu-btn" hidden>
+            <div class="user-menu-header">
+              <span class="avatar user-menu-avatar" id="user-menu-avatar" aria-hidden="true"></span>
+              <div class="user-menu-identity">
+                <div class="user-menu-name" id="user-menu-name"></div>
+                <div class="user-menu-badges">
+                  <span id="user-role-badge" class="user-role-badge"></span>
+                  <span id="user-mode-badge" class="user-mode-badge"></span>
+                </div>
+              </div>
+            </div>
+            <div class="user-menu-separator" role="separator"></div>
+            <button type="button" id="btn-edit-name" class="user-menu-item" role="menuitem" tabindex="-1" data-i18n="editName" hidden></button>
+            <button type="button" id="btn-manage-users" class="user-menu-item" role="menuitem" tabindex="-1" data-i18n="manageUsers" hidden></button>
+            <button type="button" id="btn-share-links" class="user-menu-item" role="menuitem" tabindex="-1" data-i18n="shareLinks" hidden></button>
+            <div class="user-menu-separator" id="user-menu-signout-sep" role="separator" hidden></div>
+            <button type="button" id="btn-logout" class="user-menu-item user-menu-item-danger" role="menuitem" tabindex="-1" data-i18n="signOut" hidden></button>
+          </div>
         </div>
       </div>
     </header>
@@ -177,14 +189,23 @@
       <!-- Right Margin Annotations (Desktop Rail / Mobile Bottom Sheet) -->
       <aside class="margin-pane" id="margin-pane">
         <div class="margin-header">
+          <div class="margin-header-top">
+            <div class="margin-summary">
+              <span class="margin-title" data-i18n="notes"></span>
+              <span class="margin-sub" id="margin-count">0</span>
+            </div>
+            <div class="margin-header-actions">
+              <button type="button" id="btn-flush" class="btn-ghost flush-button" aria-haspopup="dialog" aria-expanded="false" aria-controls="flush-dialog" hidden>
+                <span id="flush-label" data-i18n="flush"></span>
+                <span id="flush-badge" class="flush-badge"></span>
+              </button>
+              <span id="flush-status" class="flush-status" role="status" hidden></span>
+              <button type="button" id="btn-close-sheet" class="icon-btn mobile-only" data-i18n-aria-label="closeNotes">✕</button>
+            </div>
+          </div>
           <div class="margin-navigation">
             <button type="button" id="btn-first-pending" class="cc-act-btn" disabled data-i18n-title="noPending" data-i18n="firstPending"></button>
             <button type="button" id="btn-next-pending" class="cc-act-btn" disabled data-i18n-title="noPending" data-i18n="nextPending"></button>
-          </div>
-          <div class="margin-summary">
-            <button type="button" id="btn-close-sheet" class="icon-btn mobile-only" data-i18n-aria-label="closeNotes">✕</button>
-            <span class="margin-title" data-i18n="notes"></span>
-            <span class="margin-sub" id="margin-count">0</span>
           </div>
         </div>
         <div class="margin-canvas" id="margin-canvas"></div>
@@ -305,7 +326,7 @@
     </div>
   </div>
 
-  <dialog id="flush-dialog" class="auth-card workspace-dialog" aria-labelledby="flush-heading">
+  <dialog id="flush-dialog" class="flush-popover" aria-labelledby="flush-heading">
     <h2 id="flush-heading" data-i18n="flush"></h2>
     <p id="flush-counts" class="flush-counts"></p>
     <p id="flush-dialog-status" class="flush-status" role="status" hidden></p>
@@ -325,6 +346,7 @@
   </dialog>
   <dialog id="share-links-dialog" class="auth-card workspace-dialog" aria-labelledby="share-links-heading">
     <h2 id="share-links-heading" data-i18n="shareLinks"></h2>
+    <p id="share-links-hint" class="dialog-hint" hidden></p>
     <div id="share-links-list" class="share-links-list"></div>
     <form method="dialog" class="workspace-dialog-actions">
       <button type="submit" class="btn-ghost" data-i18n="close"></button>
@@ -341,6 +363,48 @@
         <button type="submit" class="btn-primary" data-i18n="save"></button>
       </div>
     </form>
+  </dialog>
+  <dialog id="users-dialog" class="auth-card workspace-dialog users-dialog" aria-labelledby="users-heading">
+    <div class="users-dialog-head">
+      <h2 id="users-heading" data-i18n="manageUsers"></h2>
+      <button type="button" id="users-close-x" class="icon-btn" data-i18n-aria-label="close">✕</button>
+    </div>
+    <p id="users-summary" class="dialog-hint"></p>
+    <div id="users-error" class="auth-error" role="alert" hidden></div>
+    <form id="users-add-form" class="users-add-form">
+      <h3 class="users-section-title" data-i18n="addAccount"></h3>
+      <div class="users-add-grid">
+        <div class="field">
+          <label for="users-new-username" data-i18n="displayName"></label>
+          <input id="users-new-username" name="username" type="text" minlength="2" maxlength="40" autocomplete="off" required />
+        </div>
+        <div class="field">
+          <label for="users-new-email"><span data-i18n="email"></span> <span class="field-opt" data-i18n="optional"></span></label>
+          <input id="users-new-email" name="email" type="email" maxlength="254" autocomplete="off" />
+        </div>
+        <div class="field">
+          <label for="users-new-password" data-i18n="password"></label>
+          <input id="users-new-password" name="password" type="password" minlength="8" maxlength="1024" autocomplete="new-password" required />
+        </div>
+        <div class="field">
+          <label for="users-new-role" data-i18n="accountRole"></label>
+          <select id="users-new-role" name="role">
+            <option value="reviewer" data-i18n="reviewer"></option>
+            <option value="author" data-i18n="author"></option>
+          </select>
+        </div>
+      </div>
+      <div class="users-add-actions">
+        <button type="submit" id="users-add-submit" class="btn-primary btn-sm" data-i18n="addAccount"></button>
+      </div>
+    </form>
+    <div class="users-list-section">
+      <h3 class="users-section-title" data-i18n="accountsList"></h3>
+      <div id="users-list" class="users-list" aria-live="polite"></div>
+    </div>
+    <div class="workspace-dialog-actions">
+      <button type="button" id="users-close" class="btn-ghost" data-i18n="close"></button>
+    </div>
   </dialog>
 
   <!-- Toast -->
