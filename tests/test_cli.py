@@ -152,8 +152,12 @@ class WatchUnitTests(unittest.TestCase):
         workspace = Path("/home/example/paper workspace")
         quoted_target = workspace / "Private Drafts" / "main.tex"
         spaced_file = workspace / "Private Drafts" / "final copy.tex"
+        nested_spaced = workspace / "drafts" / "final copy.tex"
+        my_drafts = workspace / "My Private Drafts" / "final copy.tex"
+        unrooted_spaced = Path("/home/example/drafts/final copy.tex")
         summary = (
-            f'Updated "{quoted_target}", {spaced_file}, /home/example/private-paper/main.tex, '
+            f'Updated "{quoted_target}", {spaced_file}, {nested_spaced}, {my_drafts}, '
+            f"{unrooted_spaced}, /home/example/private-paper/main.tex, "
             r'~/drafts/intro.tex, C:\Users\alice\paper\main.tex, C:/Users/alice/paper/main.tex, '
             r'\\fileserver\share\paper.pdf, and file:///srv/paper/ms.pdf. '
             "Keep https://example.com/review?next=/docs/guide, "
@@ -167,7 +171,8 @@ class WatchUnitTests(unittest.TestCase):
         self.assertEqual(
             cleaned,
             'Updated "[redacted]", [redacted], [redacted], [redacted], [redacted], [redacted], '
-            "[redacted], and [redacted]. Keep https://example.com/review?next=/docs/guide, "
+            "[redacted], [redacted], [redacted], [redacted], and [redacted]. "
+            "Keep https://example.com/review?next=/docs/guide, "
             "https://example.com/review?a=1;b=2&next=/docs/guide, "
             "https://example.com/share#code=[redacted], and 3/4. "
             "Updated [redacted] and main.tex. "
@@ -671,7 +676,7 @@ A complete first paragraph exercises publication through the combined command li
         config = spaced / "paper.config.json"
         config.write_text(json.dumps({"tex": "fixture.tex"}), encoding="utf-8")
         quoted = spaced / "Private Drafts" / "main.tex"
-        spaced_file = spaced / "Private Drafts" / "final copy.tex"
+        spaced_file = spaced / "drafts" / "final copy.tex"
         self.env["FAKE_SUMMARY"] = (
             f'Updated "{quoted}", {spaced_file}, /home/example/private-paper/main.tex, '
             "C:/Users/alice/paper/main.tex, and https://example.com/review?a=1;b=2&next=/docs/guide."
@@ -687,6 +692,8 @@ A complete first paragraph exercises publication through the combined command li
         )
         memory_dir = watch.watch_directory(config.resolve(), self.url)
         memory = (memory_dir / "watch_memory.md").read_text(encoding="utf-8")
+        self.assertNotIn("final copy.tex", memory)
+        self.assertNotIn("copy.tex", memory)
         self.assertNotIn("/home/example/private-paper", memory)
         self.assertNotIn(str(self.root), memory)
 

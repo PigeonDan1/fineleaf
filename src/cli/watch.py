@@ -33,21 +33,25 @@ MAX_MEMORY_CHARS = 16_000
 MAX_EVENT_CHARS = 256 * 1024
 MAX_RESULT_CHARS = 1024 * 1024
 SECRET_KEYS = {"SYNC_API_KEY", "FINELEAF_TOKEN", "AUTH_TOKEN_SECRET"}
-PATH_END = r"(?:[^\s\"'`<>|;,)\].]|\.(?=\S))"
+SEG_CHAR = r"(?:[^\s\"'`<>|;,)\].\\/]|(?:\.(?=[A-Za-z0-9_-])))"
 URL_CHAR = r"(?:[^\s\"'`<>|)\];,.]|[;,.](?=\S))"
-LOCAL_PATH_PATTERNS = (
-    rf"file://{PATH_END}+",
-    rf"\\\\{PATH_END}+[\\/]{PATH_END}+",
-    rf"(?<![A-Za-z0-9_./:-])[A-Za-z]:[\\/]{PATH_END}+",
-    rf"(?<![A-Za-z0-9_./:-])~(?:[\\/]{PATH_END}+)+/?",
-    rf"(?<![A-Za-z0-9_./:-])/(?:[A-Za-z0-9._@-]+/)+(?:[A-Za-z0-9._@-]*[A-Za-z0-9_@-])/?",
-)
-URL_PATTERN = rf"https?://{URL_CHAR}+"
 SPACE_SKIP = r"(?!and\b|or\b|to\b|from\b|in\b|on\b|with\b|for\b|at\b|by\b|and/or\b|to/from\b)"
 SPACED_FILENAME = (
     rf"{SPACE_SKIP}[A-Za-z0-9_@-]+(?: +{SPACE_SKIP}[A-Za-z0-9_@-]+){{0,3}}"
     rf" +{SPACE_SKIP}[A-Za-z0-9._@-]*[A-Za-z0-9_-]\.[A-Za-z0-9]{{1,12}}"
 )
+PATH_DIR_SEG = rf"{SEG_CHAR}+(?: +{SPACE_SKIP}[A-Za-z0-9._@-]+){{0,4}}(?=[\\/])"
+PATH_ANY_SEG = rf"(?:{SPACED_FILENAME}|{PATH_DIR_SEG}|{SEG_CHAR}+)"
+POSIX_SEG = r"[A-Za-z0-9._@-]+"
+POSIX_DIR = rf"{POSIX_SEG}(?: +{SPACE_SKIP}[A-Za-z0-9._@-]+){{0,4}}(?=/)"
+LOCAL_PATH_PATTERNS = (
+    rf"file://[\\/]*{PATH_ANY_SEG}(?:[\\/]{PATH_ANY_SEG})*/?",
+    rf"\\\\{SEG_CHAR}+(?:[\\/]{PATH_ANY_SEG})+/?",
+    rf"(?<![A-Za-z0-9_./:-])[A-Za-z]:(?:[\\/]{PATH_ANY_SEG})+/?",
+    rf"(?<![A-Za-z0-9_./:-])~(?:[\\/]{PATH_ANY_SEG})+/?",
+    rf"(?<![A-Za-z0-9_./:-])(?:/{POSIX_DIR})+/(?:{SPACED_FILENAME}|[A-Za-z0-9._@-]*[A-Za-z0-9_@-])/?",
+)
+URL_PATTERN = rf"https?://{URL_CHAR}+"
 QUOTED_PATH = re.compile(
     r"^(?:file://[^\r\n]+|\\\\[^\r\n]+|[A-Za-z]:[\\/][^\r\n]+|~[\\/][^\r\n]+|/(?:[^/\\\r\n]+/)+[^/\\\r\n]+/?)$"
 )
@@ -264,8 +268,7 @@ def safe_summary(value, roots=()):
     inner_parts = [f"(?P<url>{URL_PATTERN})"]
     if root_alt:
         inner_parts.append(
-            rf"(?P<root>(?<![A-Za-z0-9_./:-])(?:{root_alt})"
-            rf"(?:[\\/](?:{SPACED_FILENAME}|{PATH_END}+(?:\s+{SPACE_SKIP}[A-Za-z0-9._@-]+(?=[\\/]))*))*)"
+            rf"(?P<root>(?<![A-Za-z0-9_./:-])(?:{root_alt})(?:[\\/]{PATH_ANY_SEG})*/?)"
         )
     inner_parts.append(f"(?P<path>{'|'.join(LOCAL_PATH_PATTERNS)})")
     inner_parts.append(r"(?P<code>#code=[^\s\"'`<>|;,)\]]+)")
