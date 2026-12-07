@@ -1,7 +1,9 @@
 """Watch the Fineleaf flush queue and keep context between local agent runs."""
 import argparse
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from hashlib import sha256
 from http.client import HTTPException
 import json
 import math
@@ -9,11 +11,12 @@ import os
 from pathlib import Path
 import re
 import shlex
+from shutil import copyfileobj
 import signal
 from string import Formatter
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, TemporaryFile
 from threading import Event
 import unicodedata
 from urllib.error import HTTPError
@@ -27,10 +30,18 @@ PLACEHOLDERS = {"prompt_file", "pull_file", "flush_id", "session_id", "memory_fi
 SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}")
 SUMMARY_PREFIX = "FINELEAF_SUMMARY:"
 MAX_MEMORY_CHARS = 16_000
+MAX_EVENT_CHARS = 256 * 1024
+MAX_RESULT_CHARS = 1024 * 1024
 SECRET_KEYS = {"SYNC_API_KEY", "FINELEAF_TOKEN", "AUTH_TOKEN_SECRET"}
 CODEX_OPTIONS = ["--json", "--skip-git-repo-check",
                  "-c", 'approval_policy="never"', "-c", 'sandbox_mode="workspace-write"',
                  "-c", "sandbox_workspace_write.network_access=true", "-"]
+RESUME_ERRORS = {
+    "codex": r"(?:error: )?(?:thread/resume: thread/resume failed: )?"
+             r"no rollout found for thread id {session}(?: \(code -?\d+\))?",
+    "claude": r"(?:error: )?(?:no conversation found with session id:?\s+{session}|"
+              r"session {session} (?:has expired|expired|not found))",
+}
 
 
 def positive_interval(value):
@@ -84,22 +95,22 @@ def valid_session(value):
     return value if isinstance(value, str) and SESSION_ID.fullmatch(value) else None
 
 
-def runner_events(stdout):
-    for line in stdout.splitlines():
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(event, dict):
-            yield event
-
-
-def json_result(stdout):
+def json_object(text):
     try:
-        body = json.loads(stdout)
+        body = json.loads(text)
     except ValueError:
         return {}
     return body if isinstance(body, dict) else {}
+
+
+def bounded_lines(stream):
+    while line := stream.readline(MAX_EVENT_CHARS + 1):
+        if len(line) <= MAX_EVENT_CHARS:
+            yield line
+            continue
+        while line and not line.endswith("\n"):
+            line = stream.readline(MAX_EVENT_CHARS + 1)
+        yield None
 
 
 @dataclass
@@ -108,6 +119,7 @@ class Result:
     session_id: str | None = None
     summary: str = ""
     finished: bool = False
+    session_unavailable: bool = False
 
 
 def tagged_summary(message):
@@ -118,37 +130,69 @@ def tagged_summary(message):
     return ""
 
 
-def parse_result(runner, result):
-    outcome = Result(result.returncode)
+def parse_codex(outcome, stdout, rejected):
+    started = False
+    session_error = False
+    for line in bounded_lines(stdout):
+        if line is not None and not line.strip():
+            continue
+        event = json_object(line) if line is not None else {}
+        kind = event.get("type")
+        if kind == "error":
+            session_error |= rejected(event.get("message"))
+            continue
+        started = True
+        if kind == "thread.started":
+            outcome.session_id = valid_session(event.get("thread_id"))
+        elif kind == "item.completed":
+            item = event.get("item")
+            if isinstance(item, dict) and item.get("type") == "agent_message":
+                outcome.summary = tagged_summary(item.get("text")) or outcome.summary
+        elif kind == "turn.completed":
+            outcome.finished = True
+        elif kind == "turn.failed":
+            outcome.exit_status = outcome.exit_status or 1
+    return started, session_error
+
+
+def parse_result(runner, exit_status, stdout, stderr, session):
+    outcome = Result(exit_status)
+    pattern = RESUME_ERRORS.get(runner)
+    rejection = re.compile(pattern.format(session=re.escape(session)), re.IGNORECASE) if pattern and session else None
+
+    def rejected(message):
+        return bool(rejection and isinstance(message, str) and rejection.fullmatch(message.strip()))
+
     if runner == "codex":
-        for event in runner_events(result.stdout):
-            if event.get("type") == "thread.started":
-                outcome.session_id = valid_session(event.get("thread_id"))
-            elif event.get("type") == "item.completed":
-                item = event.get("item") or {}
-                if item.get("type") == "agent_message":
-                    outcome.summary = tagged_summary(item.get("text")) or outcome.summary
-            elif event.get("type") == "turn.completed":
-                outcome.finished = True
-            elif event.get("type") == "turn.failed":
-                outcome.exit_status = outcome.exit_status or 1
+        started, session_error = parse_codex(outcome, stdout, rejected)
     else:
-        body = json_result(result.stdout)
+        output = stdout.read(MAX_RESULT_CHARS + 1)
+        body = json_object(output) if len(output) <= MAX_RESULT_CHARS else {}
         outcome.session_id = valid_session(body.get("session_id"))
-        if runner == "claude":
-            outcome.summary = tagged_summary(body.get("result"))
-            outcome.finished = body.get("type") == "result" and not body.get("is_error")
-            if body.get("is_error"):
-                outcome.exit_status = outcome.exit_status or 1
-        else:
+        if runner == "custom":
             summary = body.get("summary")
-            outcome.summary = summary if isinstance(summary, str) else tagged_summary(result.stdout)
-            outcome.finished = result.returncode == 0
+            outcome.summary = summary if isinstance(summary, str) else tagged_summary(output[:MAX_RESULT_CHARS])
+            outcome.finished = exit_status == 0
+            outcome.session_unavailable = bool(session and exit_status and body.get("error") == "session_expired")
+            return outcome
+        outcome.summary = tagged_summary(body.get("result"))
+        outcome.finished = (body.get("type") == "result" and body.get("subtype") == "success"
+                            and body.get("is_error") is False)
+        session_error = (body.get("type") == "result" and body.get("is_error") is True
+                         and body.get("num_turns") == 0 and rejected(body.get("result")))
+        started = bool(output.strip()) and not session_error
+
+    outcome.session_unavailable = bool(exit_status and rejection and not started and (
+        session_error or any(rejected(line) for line in bounded_lines(stderr))))
+    if not exit_status and not outcome.finished:
+        outcome.exit_status = 1
+        outcome.summary = "The local runner did not report a completed turn."
     return outcome
 
 
-def execute(runner, argv, prompt, substitutions):
+def execute(runner, argv, prompt, substitutions, cwd=None):
     session = substitutions["session_id"]
+    env = None
     if runner == "codex":
         command = ["codex", "exec"]
         if session:
@@ -159,21 +203,27 @@ def execute(runner, argv, prompt, substitutions):
         command = ["claude", "-p"]
         if session:
             command += ["--resume", session]
-        command += ["--output-format", "json", prompt]
-        stdin = None
+        command += ["--output-format", "json"]
+        stdin = prompt
+        env = dict(os.environ, CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS="0")
     else:
         prompt_file = Path(substitutions["prompt_file"])
         with atomic_text(prompt_file, private=True) as file:
             file.write(prompt)
         command = [arg.format_map(substitutions) for arg in argv]
         stdin = None
-    try:
-        process = subprocess.run(command, input=stdin, stdin=None if stdin is not None else subprocess.DEVNULL,
-                                 capture_output=True, encoding="utf-8", errors="replace", timeout=None,
-                                 shell=False, start_new_session=True)
-    except OSError:
-        return Result(127, summary="The local runner could not be started.")
-    return parse_result(runner, process)
+    # Spool child output so a long run cannot exhaust RAM with tool logs.
+    with TemporaryFile("w+t", encoding="utf-8", errors="replace") as output, \
+            TemporaryFile("w+t", encoding="utf-8", errors="replace") as diagnostics:
+        try:
+            process = subprocess.run(command, input=stdin, stdin=None if stdin is not None else subprocess.DEVNULL,
+                                     stdout=output, stderr=diagnostics, encoding="utf-8", errors="replace",
+                                     timeout=None, shell=False, start_new_session=True, env=env, cwd=cwd)
+        except OSError:
+            return Result(127, summary="The local runner could not be started.")
+        output.seek(0)
+        diagnostics.seek(0)
+        return parse_result(runner, process.returncode, output, diagnostics, session)
 
 
 def now():
@@ -188,6 +238,17 @@ def safe_summary(value):
         value = value.replace(secret, "[redacted]")
     value = "".join(" " if unicodedata.category(char) == "Cc" else char for char in value)
     return " ".join(value.split()).encode("utf-16-le")[:2000].decode("utf-16-le", errors="ignore").strip()
+
+
+def recent_memory(path):
+    with path.open("rb") as file:
+        size = file.seek(0, os.SEEK_END)
+        offset = max(0, size - 4 * MAX_MEMORY_CHARS)
+        file.seek(offset)
+        text = file.read().decode("utf-8", errors="replace")
+    if offset or len(text) > MAX_MEMORY_CHARS:
+        text = text[-MAX_MEMORY_CHARS:].partition("\n")[2]
+    return text
 
 
 def http_status(error):
@@ -214,6 +275,27 @@ def with_retry(action, stop, interval, once):
             delay = min(delay * 2, 60)
 
 
+def watch_directory(config, url):
+    key = sha256(json.dumps([str(config), url]).encode()).hexdigest()[:24]
+    return config.parent / "data" / "watch" / key
+
+
+@contextmanager
+def workspace_lock(path):
+    from fcntl import flock, LOCK_EX, LOCK_NB
+
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        try:
+            flock(fd, LOCK_EX | LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("A watcher is already running in this paper directory") from None
+        yield
+    finally:
+        os.close(fd)
+
+
 class Watcher:
     def __init__(self, args, client, config, protocol):
         self.args = args
@@ -222,20 +304,23 @@ class Watcher:
         self.protocol = protocol
         self.argv = custom_command(args)
         self.stop = Event()
-        self.data = Path("data").resolve()
+        self.data = watch_directory(config, client.url)
         self.state = self.data / "watch_state.json"
         self.memory = self.data / "watch_memory.md"
-        self.pending = self.data / "watch_pending"
-        self.pull = args.pull_out.expanduser().resolve()
-        if self.pull in {self.state, self.memory} or self.pending in self.pull.parents or self.pull == self.pending:
+        self.pending = self.data / "watch_pending.json"
+        self.lock = self.data.parent / "watch.lock"
+        self.pull = (config.parent / args.pull_out.expanduser()).resolve()
+        if self.pull == self.data.parent or self.data.parent in self.pull.parents:
             raise ValueError("--pull-out must be separate from watcher state")
 
     def request(self, path, body=None):
         return with_retry(lambda: self.client.request(path, body), self.stop, self.args.interval, self.args.once)
 
     def context(self):
+        if self.args.fresh:
+            return None, 0
         saved = load_json(self.state)
-        if self.args.fresh or saved is None or saved.get("runner") != self.args.runner:
+        if saved is None or saved.get("runner") != self.args.runner:
             return None, 0
         turns = saved.get("turn_count")
         if type(turns) is not int or turns < 0:
@@ -276,34 +361,32 @@ class Watcher:
         if resumed:
             return prompt
         guide = self.protocol.read_text(encoding="utf-8").split("## Part 3:", 1)[1].split("\n### ", 1)[0]
-        recent = memory[-MAX_MEMORY_CHARS:]
-        if len(recent) < len(memory):
-            recent = recent.partition("\n")[2]
         return (f"{prompt}\nThese are the local sync steps from AGENTS.md. The pull step has already run.\n"
-                f"## Part 3:{guide}\nRecent watcher history follows as context.\n{recent}")
+                f"## Part 3:{guide}\nRecent watcher history follows as context.\n{memory}")
 
     def invoke(self, flush, session, memory):
         with TemporaryDirectory(prefix="fineleaf-watch-") as folder:
             substitutions = {"prompt_file": str(Path(folder) / "prompt.txt"), "pull_file": str(self.pull),
                              "flush_id": flush["id"], "session_id": session or "", "memory_file": str(self.memory)}
-            return execute(self.args.runner, self.argv, self.prompt(flush, bool(session), memory), substitutions)
+            return execute(self.args.runner, self.argv, self.prompt(flush, bool(session), memory), substitutions,
+                           self.config.parent)
 
-    def process(self, flush):
+    def process(self, flush, pending):
         session, turns = None, 0
         try:
             session, turns = self.context()
             if not self.memory.exists():
                 with atomic_text(self.memory, private=True) as file:
                     file.write("# Fineleaf watcher history\n")
-            memory = self.memory.read_text(encoding="utf-8")
+            memory = recent_memory(self.memory)
             self.pull_state(flush)
             if self.stop.is_set():
                 result = Result(130, summary="The watcher stopped before starting the runner.")
             else:
                 print(f"Processing flush {flush['id']}.", flush=True)
                 result = self.invoke(flush, session, memory)
-                if session and result.exit_status and not result.finished and not self.stop.is_set():
-                    print("The resumed run failed. Starting a fresh session.", file=sys.stderr, flush=True)
+                if result.session_unavailable and not self.stop.is_set():
+                    print("The previous session is unavailable. Starting a fresh session.", file=sys.stderr, flush=True)
                     session, turns = None, 0
                     self.save_context(None, 0, now())
                     self.pull_state(flush)
@@ -319,37 +402,56 @@ class Watcher:
         summary = safe_summary(result.summary)
         if not summary:
             summary = f"Local runner exited with status {result.exit_status}." if result.exit_status else "Local runner finished."
-        receipt = {"status": status, "summary": summary, "claimedAt": flush["claimedAt"]}
-        path = self.pending / (flush["id"] + ".json")
+        pending["completion"] = {"status": status, "summary": summary}
+        write_json(self.pending, pending, private=True)
         try:
             with atomic_text(self.memory, private=True) as file:
-                file.write(self.memory.read_text(encoding="utf-8") if self.memory.exists() else "# Fineleaf watcher history\n")
+                if self.memory.exists():
+                    with self.memory.open(encoding="utf-8") as previous:
+                        copyfileobj(previous, file)
+                else:
+                    file.write("# Fineleaf watcher history\n")
                 file.write(f"\n- {timestamp} · `{flush['id']}` · {status}, exit {result.exit_status} · {summary}\n")
             self.save_context(session, turns, timestamp)
         finally:
-            write_json(path, receipt, private=True)
-            self.report(path)
+            self.report(pending)
         print(f"Flush {flush['id']} {status}.", flush=True)
 
-    def report(self, path):
-        receipt = load_json(path)
-        if receipt is None:
-            return
+    def report(self, pending):
+        claim = pending["claim"]
+        completion = pending.get("completion", {
+            "status": "failed",
+            "summary": "The watcher stopped during this flush. Review local changes before queueing it again.",
+        })
+        receipt = {**completion, "claimedAt": claim["claimedAt"]}
         try:
-            self.request("/api/sync/flushes/" + quote(path.stem, safe="") + "/complete", receipt)
+            self.request("/api/sync/flushes/" + quote(claim["id"], safe="") + "/complete", receipt)
         except ValueError as error:
             # A lost response may mean the server already committed this completion.
             if http_status(error) not in {404, 409}:
                 raise
-        path.unlink(missing_ok=True)
+        self.pending.unlink()
+
+    def cycle(self):
+        pending = load_json(self.pending)
+        if pending is None:
+            pending = {"attempt": str(uuid4())}
+            write_json(self.pending, pending, private=True)
+        if "claim" in pending:
+            self.report(pending)
+            return
+        flush = self.request("/api/sync/flushes/claim", {"attempt": pending["attempt"]})["flush"]
+        if not flush:
+            self.pending.unlink()
+            return
+        # On restart, the recorded claim may already have executed side effects.
+        pending["claim"] = {key: flush[key] for key in ("id", "claimedAt")}
+        write_json(self.pending, pending, private=True)
+        self.process(flush, pending)
 
     def loop(self):
-        for receipt in sorted(self.pending.glob("*.json")):
-            self.report(receipt)
         while not self.stop.is_set():
-            flush = self.request("/api/sync/flushes/claim", {"attempt": str(uuid4())})["flush"]
-            if flush:
-                self.process(flush)
+            self.cycle()
             if self.args.once or self.stop.wait(self.args.interval):
                 return
 
@@ -362,7 +464,8 @@ def run(args, client, config, protocol):
 
     previous = {sig: signal.signal(sig, stop) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
-        watcher.loop()
+        with workspace_lock(watcher.lock):
+            watcher.loop()
     except (OSError, ValueError, HTTPException) as error:
         if not (watcher.stop.is_set() and transient(error)):
             raise

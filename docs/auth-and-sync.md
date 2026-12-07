@@ -64,7 +64,7 @@ Set a dedicated, random `SYNC_API_KEY` on the server and in the CLI environment.
 
 A signed-in owner can queue a request with `POST /api/flushes` and cancel a queued request with `DELETE /api/flushes/:id`. A watcher using an owner token or the sync key can claim a request with `POST /api/sync/flushes/claim` and report its outcome with `POST /api/sync/flushes/:id/complete`. Completion accepts a `status` of `completed` or `failed` and an optional `summary`. The watcher sends the `claimedAt` value it received when claiming the request so completion applies to that claim.
 
-The watcher includes a unique attempt ID when it claims a request. If the response is lost, repeating the attempt retrieves the same running request without creating a second claim.
+The watcher saves a unique attempt ID before it claims a request. If the response is lost, it can reuse that ID after a restart and retrieve the original claim.
 
 Authenticated collaborators can see current and recent request statuses through `GET /api/state` and `GET /api/flushes`. The owner and sync credentials can also read the instruction, captured thread IDs, and summary. Queueing, canceling, claiming, and finishing requests create audit entries.
 
