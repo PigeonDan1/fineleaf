@@ -3,12 +3,19 @@ import { reviewLayout } from './layout.mjs';
 import { pdfViewer } from './pdf-view.mjs';
 import { domProjection, domRange, locate, selectionAnchor } from './anchors.mjs';
 import { paperNavigation } from './paper-links.mjs';
+import { canEditEntry, canManageWorkspace, canResolveThreads, shareCodePrefix } from './core/roles.mjs';
 import { applyTranslations, bindTranslation, currentLanguage, errorMessage, initializeLanguage, t, toggleLanguage } from './i18n.mjs';
 (() => {
   'use strict';
 
-  // Reserve each bundled figure's space so lazy loading cannot move a jump target.
-  const STORAGE_KEY = 'fineleaf_auth_v1';
+  const STORAGE_KEY = 'fineleaf_auth';
+  function takeShareCode() {
+    if (!location.hash.startsWith(shareCodePrefix)) return null;
+    const code = new URLSearchParams(location.hash.slice(1)).get('code');
+    history.replaceState(null, '', location.pathname + location.search);
+    return code;
+  }
+  let shareCode = takeShareCode();
   const AI_ICON = `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true">
     <path d="M3 13l2-5 5-5 3 3-5 5-5 2zm0 0 5-5m2-5 1.5-1.5 3 3L13 6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
     <circle cx="8" cy="8" r="1" fill="currentColor"/>
@@ -91,7 +98,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
       const raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return null;
       const obj = JSON.parse(raw);
-      if (obj?.token && obj.username) return obj;
+      if (obj?.token && obj.currentActorId) return obj;
     } catch {}
     return null;
   }
@@ -103,6 +110,12 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
       if (obj) localStorage.setItem(STORAGE_KEY, JSON.stringify(obj));
       else localStorage.removeItem(STORAGE_KEY);
     } catch {}
+  }
+
+  function syncIdentity({ currentUser, currentRole, currentActorId }) {
+    if (currentUser === auth.currentUser && currentRole === auth.currentRole && currentActorId === auth.currentActorId) return false;
+    saveAuth({ ...auth, currentUser, currentRole, currentActorId });
+    return true;
   }
 
   function toast(key) {
@@ -129,7 +142,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     const {code, commentId} = await response.json().catch(() => ({}));
     if (code === 'ERR_UNAUTHORIZED' && session === auth && retry) {
       if (config?.authMode === 'none') {
-        guestRefresh ??= signIn('guest', {username:session?.username}).finally(() => { guestRefresh = null; });
+        guestRefresh ??= signIn('guest', {username:session?.currentUser}).finally(() => { guestRefresh = null; });
         await guestRefresh;
         return request(url, options, false);
       }
@@ -173,6 +186,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     navigation.close();
     closeEditor();
     historyDrawer.hidden = true;
+    shareDialog.close();
     selectionBtn.hidden = true;
     syncGeneration++;
     clearTimeout(pollTimer);
@@ -205,10 +219,37 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     bindTranslation($('auth-submit'), '', accounts ? authTab : 'enter');
   }
 
+  function prefillShareCode() {
+    if (!shareCode) return;
+    const notice = $('auth-share-notice');
+    if (config.authMode === 'passcode') {
+      $('auth-passcode').value = shareCode;
+      bindTranslation(notice, '', 'sharePasscodePrefilled');
+      notice.hidden = false;
+    } else if (config.inviteRequired) {
+      authTab = 'register';
+      $('auth-invite-code').value = shareCode;
+      bindTranslation(notice, '', 'shareInvitePrefilled');
+      notice.hidden = false;
+    }
+    shareCode = null;
+  }
+
+  window.addEventListener('hashchange', () => {
+    const code = takeShareCode();
+    if (!code || auth) return;
+    shareCode = code;
+    if (!config) return;
+    prefillShareCode();
+    configureAuth();
+    showAuthError();
+  });
+
   $('auth-tabs').addEventListener('click', event => {
     const tab = event.target.closest('[data-auth-tab]');
     if (!tab) return;
     authTab = tab.dataset.authTab;
+    $('auth-share-notice').hidden = authTab !== 'register' || !$('auth-invite-code').value;
     configureAuth();
     showAuthError();
   });
@@ -226,6 +267,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     try {
       await signIn(authTab, body);
       authForm.reset();
+      $('auth-share-notice').hidden = true;
       await enterWorkspace();
     } catch (error) {
       showAuthGate(error.code || 'ERR_INTERNAL');
@@ -243,19 +285,63 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
 
   function renderIdentity() {
     const name = $('user-name-label');
-    name.textContent = auth.username;
-    $('user-avatar').textContent = [...auth.username][0]?.toLocaleUpperCase() || '';
+    name.textContent = auth.currentUser;
+    $('user-avatar').textContent = [...auth.currentUser][0]?.toLocaleUpperCase() || '';
     const pill = $('user-pill');
-    pill.dataset.role = auth.role;
-    bindTranslation(pill, 'title', auth.role, {});
+    pill.dataset.role = auth.currentRole;
+    bindTranslation($('user-role-badge'), '', auth.currentRole);
+    $('btn-share-links').hidden = !canManageWorkspace(auth.currentRole);
     $('btn-edit-name').hidden = config.authMode !== 'none';
     $('btn-logout').hidden = config.authMode === 'none';
   }
 
+  const shareDialog = $('share-links-dialog');
+  const shareList = $('share-links-list');
+  shareDialog.addEventListener('close', () => shareList.replaceChildren());
+  $('btn-share-links').addEventListener('click', async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      const { links } = await api('./api/admin/share-links');
+      if (!links.length) {
+        const message = document.createElement('p');
+        const key = config.authMode === 'accounts' ? 'shareNoInvites' :
+          config.authMode === 'passcode' ? 'shareNoPasscodes' : 'shareLocalOnly';
+        bindTranslation(message, '', key);
+        shareList.append(message);
+      }
+      for (const { role, fragment } of links) {
+        const row = document.createElement('div');
+        const label = document.createElement('span');
+        const copy = document.createElement('button');
+        bindTranslation(label, '', role);
+        copy.type = 'button';
+        copy.className = 'btn-ghost btn-sm';
+        bindTranslation(copy, '', 'copyLink');
+        bindTranslation(copy, 'aria-label', 'copyRoleLink', {role: t(role)});
+        copy.addEventListener('click', async () => {
+          try {
+            await navigator.clipboard.writeText(location.origin + location.pathname + fragment);
+            toast('shareLinkCopied');
+          } catch {
+            toast('clipboardFailed');
+          }
+        });
+        row.append(label, copy);
+        shareList.append(row);
+      }
+      shareDialog.showModal();
+    } catch (error) {
+      toast(error.code || 'ERR_INTERNAL');
+    } finally {
+      button.disabled = false;
+    }
+  });
+
   const nameDialog = $('name-dialog');
   $('btn-edit-name').addEventListener('click', () => {
     const input = $('name-input');
-    input.value = auth.username;
+    input.value = auth.currentUser;
     nameDialog.showModal();
     input.select();
   });
@@ -279,7 +365,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
   });
 
   function normalizeComment(c) {
-    const status = c.status === 'resolved' ? 'accepted' : (c.status || 'open');
+    const status = c.status || 'open';
     return {
       ...c,
       status,
@@ -301,6 +387,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
 
   async function enterWorkspace() {
     const [paper, state] = await Promise.all([api('./api/paper'), api('./api/state')]);
+    syncIdentity(state);
     paperData = paper.document;
     paperHash = paper.hash;
     stateVersion = state.version;
@@ -364,9 +451,9 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
       const epoch = mutationEpoch;
       const state = await api('./api/state');
       if (generation !== syncGeneration || epoch !== mutationEpoch) return;
-      if (demo && state.currentUser && state.currentUser !== auth.username) {
-        auth.username = state.currentUser;
+      if (syncIdentity(state)) {
         renderIdentity();
+        renderCommentsList();
         updatePendingButtons();
       }
       renderPresence(state.onlineUsers);
@@ -532,7 +619,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
   function publishReply(c, text, suggestion) {
     if (pendingThreads.has(c.id)) return;
     const now = new Date().toISOString();
-    const reply = {id: 'pending-' + crypto.randomUUID(), author: {type: 'user', name: auth.username},
+    const reply = {id: 'pending-' + crypto.randomUUID(), author: {type: 'user', id: auth.currentActorId, name: auth.currentUser},
       text, suggestion, createdAt: now, updatedAt: now};
     replyDrafts.delete(c.id);
     if (replyingCommentId === c.id) replyingCommentId = null;
@@ -544,7 +631,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
   }
 
   function renderPresence(users = []) {
-    const others = users.filter(name => name && name !== auth?.username);
+    const others = users.filter(name => name && name !== auth?.currentUser);
     if (others.length === onlineUsers.length && others.every((name, i) => name === onlineUsers[i])) return;
     onlineUsers = others;
     const group = $('collaborators');
@@ -1030,7 +1117,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
   function isPendingForUser(comment) {
     const latestPost = comment.replies.at(-1) ?? comment;
     return comment.status === 'open' &&
-      (latestPost.author?.type !== 'user' || latestPost.author.name !== auth.username);
+      (latestPost.author?.type !== 'user' || latestPost.author.id !== auth.currentActorId);
   }
 
   function updatePendingButtons() {
@@ -1072,6 +1159,12 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     const hasRootSuggestion = Boolean((c.suggestion || '').trim());
     const isAiDelete = isRootAccepted && isAi && !hasRootSuggestion;
     const isExpanded = c.id === activeCommentId || replyingCommentId === c.id;
+    const canResolve = canResolveThreads(auth.currentRole);
+    const canEdit = entry => canEditEntry(auth.currentRole, auth.currentActorId, entry);
+    const acceptButton = (source, accepted, style = '') => canResolve ?
+      `<button type="button" class="mini-btn ${style} ${accepted ? 'is-on' : ''}" data-accept-source="${escapeHtml(source)}">
+        ${accepted ? t('undo') : t('acceptPreview')}
+      </button>` : '';
 
     const card = document.createElement('div');
     card.className = `comment-card ${c.status === 'accepted' ? 'is-accepted' : ''} ${c.status === 'dismissed' ? 'is-dismissed' : ''} ${c.id === activeCommentId ? 'is-active' : ''} ${isExpanded ? '' : 'is-compact'}`;
@@ -1085,9 +1178,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
             <span>${t('suggestion')}</span>
             <div class="cc-sug-btns">
               <button type="button" class="mini-btn" data-copy-text="${escapeHtml(c.suggestion)}">${t('copy')}</button>
-              <button type="button" class="mini-btn ${isRootAccepted ? 'is-on' : ''}" data-accept-source="root">
-                ${isRootAccepted ? t('undo') : t('acceptPreview')}
-              </button>
+              ${acceptButton('root', isRootAccepted)}
             </div>
           </div>
           <div class="cc-sug-text">${renderLatexInlineText(c.suggestion)}</div>
@@ -1097,15 +1188,12 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
         <div class="cc-suggestion is-delete ${isRootAccepted ? 'is-active-source' : ''}">
           <div class="cc-sug-head">
             <span>${t('proposedDeletion')}</span>
-            <button type="button" class="mini-btn del-accept ${isRootAccepted ? 'is-on' : ''}" data-accept-source="root">
-              ${isRootAccepted ? t('undo') : t('acceptPreview')}
-            </button>
+            ${acceptButton('root', isRootAccepted, 'del-accept')}
           </div>
         </div>`;
     }
 
     const repliesHtml = (c.replies || []).map((r) => {
-      const isRepAi = r.author && r.author.type === 'ai';
       const isRepAccepted = c.status === 'accepted' && c.acceptedSource === r.id;
       const repSugHtml = r.suggestion
         ? `<div class="cc-suggestion ${isRepAccepted ? 'is-active-source' : ''}" style="margin:6px 0 0;">
@@ -1113,9 +1201,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
                <span>${t('suggestion')}</span>
                <div class="cc-sug-btns">
                  <button type="button" class="mini-btn" data-copy-text="${escapeHtml(r.suggestion)}">${t('copy')}</button>
-                 <button type="button" class="mini-btn ${isRepAccepted ? 'is-on' : ''}" data-accept-source="${escapeHtml(r.id)}">
-                   ${isRepAccepted ? t('undo') : t('acceptPreview')}
-                 </button>
+                 ${acceptButton(r.id, isRepAccepted)}
                </div>
              </div>
              <div class="cc-sug-text">${renderLatexInlineText(r.suggestion)}</div>
@@ -1127,7 +1213,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
             ${buildAuthorHtml(r.author)}
             <span>
               <span style="color:var(--text-light);font-size:10.5px;">${formatTime(r.updatedAt)}</span>
-              ${!isRepAi ? `<button type="button" class="cc-act-btn" data-reply-edit="${escapeHtml(r.id)}">${t('edit')}</button>
+              ${canEdit(r) ? `<button type="button" class="cc-act-btn" data-reply-edit="${escapeHtml(r.id)}">${t('edit')}</button>
               <button type="button" class="cc-act-btn danger" data-reply-del="${escapeHtml(r.id)}">${t('delete')}</button>` : ''}
             </span>
           </div>
@@ -1175,9 +1261,9 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
       </div>
       <div class="cc-actions">
         <button type="button" class="cc-act-btn" data-act-reply>${t('replyButton', {count:replyCount})}</button>
-        ${!isAi ? `<button type="button" class="cc-act-btn" data-act-edit>${t('edit')}</button>` : ''}
-        <button type="button" class="cc-act-btn" data-act-dismiss>${c.status === 'dismissed' ? t('restore') : t('dismiss')}</button>
-        ${!isAi ? `<button type="button" class="cc-act-btn danger" data-act-delete>${t('delete')}</button>` : ''}
+        ${canEdit(c) ? `<button type="button" class="cc-act-btn" data-act-edit>${t('edit')}</button>` : ''}
+        ${canResolve ? `<button type="button" class="cc-act-btn" data-act-dismiss>${c.status === 'dismissed' ? t('restore') : t('dismiss')}</button>` : ''}
+        ${canEdit(c) ? `<button type="button" class="cc-act-btn danger" data-act-delete>${t('delete')}</button>` : ''}
       </div>
       ${(repliesHtml || replyBox) ? `<div class="cc-replies">
         ${repliesHtml}
@@ -1223,7 +1309,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
         const body = already ? {status: 'open'} : {status: 'accepted', acceptedSource: src};
         const now = new Date().toISOString();
         await saveOptimistically(c, {...c, ...body, acceptedSource: already ? null : src,
-          acceptedBy: already ? null : auth.username, acceptedAt: already ? null : now, updatedAt: now},
+          acceptedBy: already ? null : auth.currentUser, acceptedAt: already ? null : now, updatedAt: now},
           `./api/comments/${encodeURIComponent(c.id)}`, 'PATCH', body, already ? 'previewUndone' : 'previewAccepted');
       });
     });
@@ -1870,6 +1956,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
       updatePaperMetadata();
       $('demo-ribbon').hidden = !demo;
       if (auth?.authMode !== config.authMode) saveAuth(null);
+      prefillShareCode();
       if (config.authMode === 'none' && !auth) await signIn('guest', {});
       if (auth) await enterWorkspace();
       else {

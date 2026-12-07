@@ -1,6 +1,7 @@
 import { paperBlocks, validId } from './paper.mjs';
 import { decode64, encode64, fail, sha256, unhex } from './http.mjs';
 import { pdfStatements, checkMap } from './pdf.mjs';
+import { isRole } from './roles.mjs';
 
 const epoch = "(SELECT value FROM review_config WHERE name='snapshot_epoch')";
 const jsonValue = value => JSON.stringify(value);
@@ -141,7 +142,7 @@ export async function importSnapshot(db, snapshot) {
   const { schemaVersion, revision, paper, comments, replies, audit, users, pdf } = snapshot;
   const invalid = () => fail('ERR_SNAPSHOT', 'Invalid Fineleaf snapshot');
   if (schemaVersion !== 1 || !Number.isSafeInteger(revision) || revision < 0 ||
-      ![comments, replies, audit].every(Array.isArray) || (users !== undefined && !Array.isArray(users))) invalid();
+      ![comments, replies, audit, users].every(Array.isArray)) invalid();
   const writes = ['replies', 'comments', 'audit', 'paper', 'pdf', 'pdf_chunks', 'presence']
     .map(table => db.prepare('DELETE FROM review_' + table));
   function insert(sql, rows) {
@@ -179,19 +180,21 @@ export async function importSnapshot(db, snapshot) {
     auditIds.add(row.id);
   }
   insert('INSERT INTO review_audit VALUES(?,?)', audit.map(row => [row.id, jsonValue(row.entry)]));
-  if (users !== undefined) {
+  {
     const ids = new Set(), emails = new Set(), names = new Set();
+    let hasOwner = false;
     for (const user of users) {
       if (!validId(user?.id) || ids.has(user.id) ||
           (user.email !== null && (typeof user.email !== 'string' || emails.has(sqliteFold(user.email)))) ||
           typeof user.username !== 'string' || user.username.length < 2 || user.username.length > 40 ||
-          names.has(sqliteFold(user.username)) || !['admin', 'reviewer'].includes(user.role) ||
+          names.has(sqliteFold(user.username)) || !isRole(user.role) || (hasOwner && user.role === 'owner') ||
           !Number.isSafeInteger(user.token_version) || user.token_version < 1 ||
           typeof user.created_at !== 'string' ||
           !/^pbkdf2_sha256\$100000\$[A-Za-z0-9+/]{22}==\$[A-Za-z0-9+/]{43}=$/.test(user.password_hash)) invalid();
       ids.add(user.id);
       if (user.email !== null) emails.add(sqliteFold(user.email));
       names.add(sqliteFold(user.username));
+      hasOwner ||= user.role === 'owner';
     }
     writes.push(db.prepare('DELETE FROM review_users'));
     insert('INSERT INTO review_users VALUES(?,?,?,?,?,?,?)',

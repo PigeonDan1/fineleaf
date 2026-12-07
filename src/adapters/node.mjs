@@ -6,8 +6,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { createApp } from '../core/app.mjs';
-import { settings } from '../core/auth.mjs';
-import { contentType, isFigure } from './mime.mjs';
+import { contentType, isFigure, sharedAssets } from './mime.mjs';
 import { openDatabase } from './sqlite.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -21,7 +20,7 @@ function serveFiles(figuresDir) {
   return async (pathname, request) => {
     const route = decodeURIComponent(pathname);
     const figure = route.startsWith('/figures/');
-    const base = figure ? figuresDir : publicDir;
+    const base = sharedAssets.includes(route) ? resolve(root, 'src') : figure ? figuresDir : publicDir;
     const relative = figure ? route.slice(9) : route === '/' ? 'index.html' : route.slice(1);
     if (!relative || relative.split('/').some(part => !part || part.startsWith('.')) || /[\\\0]/.test(relative) ||
         ['paper_data.json', 'seed_comments.json'].includes(relative) || (figure && !isFigure(relative))) return null;
@@ -46,7 +45,6 @@ export function startServer(env = process.env) {
   const figuresDir = resolve(env.FINELEAF_FIGURES_DIR || resolve(publicDir, 'figures'));
   const port = Number(env.PORT ?? env.FINELEAF_PORT ?? 3456);
   const host = env.HOST || env.FINELEAF_HOST || '127.0.0.1';
-  const { authMode } = settings(env);
   const seedPaper = optionalJson(env.FINELEAF_PAPER_DATA || resolve(publicDir, 'paper_data.json'));
   const seedComments = optionalJson(env.FINELEAF_SEED_COMMENTS || resolve(publicDir, 'seed_comments.json')) ??
     optionalJson(resolve(root, 'seed_comments.json'));
@@ -78,7 +76,7 @@ export function startServer(env = process.env) {
   server.once('close', () => db.close());
   server.listen(port, host, () => {
     const address = host.includes(':') ? '[' + host + ']' : host;
-    console.log('Fineleaf listening at http://' + address + ':' + server.address().port + ' (auth ' + authMode + ')');
+    console.log('Fineleaf listening at http://' + address + ':' + server.address().port);
     console.log('Database ' + dbPath + '\nFigures ' + figuresDir);
   });
   return server;

@@ -5,8 +5,8 @@ Use the included `Dockerfile` (Node 24 slim image) to deploy Fineleaf on **Googl
 ## 1. Local / VPS via Docker Compose
 
 ```bash
-cp .env.example .env
-# Edit .env: set AUTH_MODE, SYNC_API_KEY, AUTH_TOKEN_SECRET, and AUTH_PASSCODE (if passcode)
+python3 src/cli/fineleaf.py init
+# Edit .env to pick an auth mode. The initializer generates role passcodes and sync credentials.
 python3 src/cli/fineleaf.py build
 docker compose up -d --build
 ```
@@ -26,15 +26,18 @@ gcloud run deploy fineleaf \
   --image gcr.io/<PROJECT_ID>/fineleaf \
   --platform managed \
   --allow-unauthenticated \
-  --set-env-vars AUTH_MODE=accounts,AUTH_ALLOW_SIGNUP=true \
+  --set-env-vars AUTH_MODE=accounts,AUTH_ALLOW_SIGNUP=false \
   --set-secrets AUTH_TOKEN_SECRET=fineleaf-token-secret:latest,SYNC_API_KEY=fineleaf-sync-key:latest
 ```
 
-Then push your paper and PDF over HTTPS:
+Set `FINELEAF_URL` to the service URL and `SYNC_API_KEY` to the deployed sync key in your local environment. Provision the owner and publish your paper and PDF.
 ```bash
-FINELEAF_URL=https://fineleaf-xxxxx.run.app python3 src/cli/fineleaf.py push-paper
-FINELEAF_URL=https://fineleaf-xxxxx.run.app python3 src/cli/fineleaf.py push-pdf /path/to/main.pdf
+python3 src/cli/fineleaf.py user add --username editor --role owner
+python3 src/cli/fineleaf.py push-paper
+python3 src/cli/fineleaf.py push-pdf /path/to/main.pdf
 ```
+
+To open signup, configure the Author and Reviewer invite codes and enable `AUTH_ALLOW_SIGNUP`. See the [authentication guide](../auth-and-sync.md) for share links.
 
 ## 3. Bare-Metal Linux VPS (systemd + Caddy)
 

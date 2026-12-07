@@ -2,7 +2,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
-import { contentType, isFigure } from './mime.mjs';
+import { contentType, isFigure, sharedAssets } from './mime.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const envPath = resolve(root, '.env');
@@ -12,6 +12,12 @@ const publicDir = resolve(root, 'public');
 const figuresDir = resolve(process.env.FINELEAF_FIGURES_DIR || resolve(publicDir, 'figures'));
 const assets = {};
 
+function bundleAsset(path, route) {
+  const bytes = readFileSync(path), gzip = gzipSync(bytes);
+  const compressed = gzip.length < bytes.length;
+  assets[route] = { type: contentType(path), compressed, data: (compressed ? gzip : bytes).toString('base64') };
+}
+
 function bundle(dir, prefix) {
   if (!existsSync(dir)) return;
   for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
@@ -20,9 +26,7 @@ function bundle(dir, prefix) {
     const route = prefix + '/' + entry.name;
     if (entry.isDirectory()) bundle(path, route);
     if (!entry.isFile() || (route.startsWith('/figures/') && !isFigure(route.slice(9)))) continue;
-    const bytes = readFileSync(path), gzip = gzipSync(bytes);
-    const compressed = gzip.length < bytes.length;
-    assets[route] = { type: contentType(path), compressed, data: (compressed ? gzip : bytes).toString('base64') };
+    bundleAsset(path, route);
   }
 }
 function load(path, fallback) {
@@ -31,6 +35,7 @@ function load(path, fallback) {
 }
 
 bundle(publicDir, '');
+for (const route of sharedAssets) bundleAsset(resolve(root, 'src' + route), route);
 if (figuresDir !== resolve(publicDir, 'figures')) bundle(figuresDir, '/figures');
 const seedPaper = load(process.env.FINELEAF_PAPER_DATA, [resolve(publicDir, 'paper_data.json')]);
 const seedComments = load(process.env.FINELEAF_SEED_COMMENTS, [

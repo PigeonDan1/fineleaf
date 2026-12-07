@@ -3,7 +3,6 @@
 import argparse
 import base64
 import getpass
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -23,6 +22,7 @@ from latex_parser import add_build_flags, build as build_builtin, load_config, w
 ROOT = Path(__file__).resolve().parents[2]
 TEX_COMPILERS = ("latexmk", "pdflatex", "xelatex", "lualatex", "tectonic")
 PARSERS = ("auto", "latexml", "builtin")
+ROLES = tuple(json.loads((ROOT / "src" / "core" / "roles.json").read_text(encoding="utf-8")))
 
 
 def detect_environment():
@@ -127,7 +127,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 class Client:
     def __init__(self):
         env = os.environ
-        self.url = (env.get("FINELEAF_URL") or env.get("REVIEW_URL") or "http://127.0.0.1:3456").rstrip("/")
+        self.url = (env.get("FINELEAF_URL") or "http://127.0.0.1:3456").rstrip("/")
         url = urllib.parse.urlsplit(self.url)
         if not url.hostname or url.username or url.password or url.query or url.fragment or not (
             url.scheme in {"https", "http"}
@@ -135,18 +135,17 @@ class Client:
             raise ValueError("FINELEAF_URL must be an HTTP or HTTPS URL without credentials, query, or fragment")
         actor = env.get("FINELEAF_AGENT_NAME") or "Fineleaf Sync"
         self.headers = {"User-Agent": "Fineleaf CLI/0.1", "Accept": "application/json",
-                        "Content-Type": "application/json", "X-Sync-Actor": actor}
-        sync_key = env.get("SYNC_API_KEY") or env.get("FINELEAF_SYNC_KEY")
-        token = env.get("FINELEAF_TOKEN") or env.get("REVIEW_TOKEN")
-        passcode = env.get("AUTH_PASSCODE") or env.get("REVIEW_PASSCODE")
+                        "Content-Type": "application/json"}
+        sync_key = env.get("SYNC_API_KEY")
+        token = env.get("FINELEAF_TOKEN")
         if sync_key:
             self.headers["X-Sync-Key"] = sync_key
+            # HTTP header field values are Latin-1.
+            self.headers["X-Sync-Actor"] = actor.encode("latin-1", errors="replace").decode("latin-1")
         elif token:
             self.headers["Authorization"] = "Bearer " + token
-        elif passcode and env.get("AUTH_MODE", "passcode") == "passcode":
-            self.headers["X-Sync-Key"] = hashlib.sha256(("fineleaf-sync-v1:" + passcode).encode()).hexdigest()
-        # HTTP header field values are Latin-1. Send a compatible actor label if necessary.
-        self.headers["X-Sync-Actor"] = actor.encode("latin-1", errors="replace").decode("latin-1")
+        else:
+            raise ValueError("Set SYNC_API_KEY or FINELEAF_TOKEN to connect to Fineleaf")
         self.opener = urllib.request.build_opener(NoRedirect())
 
     def request(self, path, body=None, method=None, include_headers=False):
@@ -178,8 +177,8 @@ def init(config_path, tex, pdf):
     env_path = config_path.parent / ".env"
     if not env_path.exists():
         template = (ROOT / ".env.example").read_text(encoding="utf-8")
-        values = {"AUTH_PASSCODE": secrets.token_urlsafe(9), "AUTH_TOKEN_SECRET": secrets.token_hex(32),
-                  "SYNC_API_KEY": secrets.token_urlsafe(32)}
+        values = {f"AUTH_PASSCODE_{role.upper()}": secrets.token_urlsafe(18) for role in ROLES}
+        values.update(AUTH_TOKEN_SECRET=secrets.token_hex(32), SYNC_API_KEY=secrets.token_urlsafe(32))
         fd = os.open(env_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as file:
             for line in template.splitlines():
@@ -239,7 +238,13 @@ def user_command(args, client):
             client.request(path, method="DELETE")
             print(f"Deleted account {user['username']}")
             return
-        result = client.request(path, {"password": password_for(args)}, "PATCH")
+        if args.action == "passwd":
+            changes = {"password": password_for(args)}
+        elif args.action == "role":
+            changes = {"role": args.role}
+        else:
+            changes = {"transferOwner": True}
+        result = client.request(path, changes, "PATCH")
     user = result["user"]
     print(f"{user['username']} ({user['role']}) · {user['id']}")
 
@@ -280,10 +285,14 @@ def main():
     add.add_argument("--username", required=True)
     add.add_argument("--email")
     add.add_argument("--password", help="omit to enter the password interactively")
-    add.add_argument("--role", choices=["admin", "reviewer"], default="reviewer")
+    add.add_argument("--role", choices=ROLES, default="reviewer")
     passwd = users.add_parser("passwd")
     passwd.add_argument("identifier")
     passwd.add_argument("--password", help="omit to enter the password interactively")
+    role = users.add_parser("role")
+    role.add_argument("identifier")
+    role.add_argument("role", choices=ROLES)
+    users.add_parser("transfer-owner").add_argument("identifier")
     users.add_parser("delete").add_argument("identifier")
     commands.add_parser("db-export", help="export a portable review database snapshot").add_argument("file", type=Path)
     commands.add_parser("db-import", help="restore a portable review database snapshot").add_argument("file", type=Path)

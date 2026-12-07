@@ -30,8 +30,8 @@ Then ask one concise confirmation covering any unknowns:
    - `docker` / `cloud-run` / `vps`: Containerized Node 24 server (`docs/deploy/docker-cloud.md`)
 2. **Authentication Tier (`AUTH_MODE`)**:
    - `none`: Solo local use, no login prompt (`AUTH_MODE=none`).
-   - `passcode`: Shared passcode + any display name (`AUTH_MODE=passcode`, recommended by default for team review).
-   - `accounts`: Email/username + salted password stored in database, optional invite code (`AUTH_MODE=accounts`). Recommended for long-lived multi-user deployments.
+   - `passcode`: Role-specific passcodes and a display name (`AUTH_MODE=passcode`). Recommend this mode by default for team review.
+   - `accounts`: Email/username + salted password stored in database, optional role-specific invite codes (`AUTH_MODE=accounts`). Recommended for long-lived multi-user deployments.
 3. **Paper Folder & Compiler Choice**:
    - Path to the user's paper folder (auto-detect the main `.tex`, optional `.bib`/`.bbl`, `.aux`, and compiled `.pdf` inside it; ask only if ambiguous).
    - If `doctor` reports no local TeX compiler: confirm whether the user wants to install lightweight **Tectonic** / **TinyTeX**, use **Docker (`texlive/texlive`)**, or compile via **GitHub Actions (`xu-cheng/latex-action`)** / **Overleaf Git sync**.
@@ -50,7 +50,7 @@ Then ask one concise confirmation covering any unknowns:
 2. Generate strong secrets when not provided by user:
    - `SYNC_API_KEY`: at least 24 random URL-safe chars.
    - `AUTH_TOKEN_SECRET`: random 32+ byte hex secret.
-   - `AUTH_PASSCODE` (if `AUTH_MODE=passcode`): user-chosen or random 8–12 char passcode.
+   - `AUTH_PASSCODE_OWNER`, `AUTH_PASSCODE_AUTHOR`, and `AUTH_PASSCODE_REVIEWER` for passcode login. Use a separate secret for each enabled role.
 3. Create `paper.config.json` from `paper.config.example.json` pointing to the user's `.tex`, `.bib`/`.bbl`, `.aux`, and figure directories. For the built-in parser, use `"unwrap_macros"` or `"drop_macros"` to handle paper-specific formatting macros.
 
 ### Step B: Parse & Verify Locally
@@ -72,14 +72,14 @@ Inspect `public/paper_data.json` output summary:
 - **Local / Docker / Cloud Run**:
   1. Ensure Node `>= 24.0.0` is active (`node --version`).
   2. Run `npm start` (or build Docker image per `docs/deploy/docker-cloud.md`).
-  3. If `AUTH_MODE=accounts`, create initial admin account via:
+  3. If `AUTH_MODE=accounts`, provision the initial owner account
      ```bash
-     python3 src/cli/fineleaf.py user add --username admin --email author@example.edu --role admin
+     python3 src/cli/fineleaf.py user add --username editor --email author@example.edu --role owner
      ```
 - **Cloudflare Workers + D1 / ChatGPT Sites**:
   1. Run `npm run build:worker` to generate `dist/worker/`.
   2. Apply `drizzle/0000_init.sql` to D1 (see `docs/deploy/cloudflare.md`).
-  3. Set secrets (`AUTH_MODE`, `SYNC_API_KEY`, `AUTH_TOKEN_SECRET`, and `AUTH_PASSCODE` or `AUTH_INVITE_CODE`).
+  3. Set `AUTH_MODE`, `SYNC_API_KEY`, and `AUTH_TOKEN_SECRET`. Configure the role passcodes or invite codes for the selected mode.
   4. Deploy worker bundle, then verify `GET /api/health` returns `200 OK`.
 
 - **Push Paper & PDF**:
@@ -89,6 +89,8 @@ Inspect `public/paper_data.json` output summary:
   ```
 
 ---
+
+Owners can copy Author and Reviewer `#code=` links using **Share Links**. See the [authentication guide](docs/auth-and-sync.md) for role permissions and ownership transfer.
 
 ## Part 3: Daily Human–Agent Paper Polishing Loop
 

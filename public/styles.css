@@ -168,6 +168,15 @@ html, body {
   font-size: 12.5px;
   margin-bottom: 12px;
 }
+.auth-notice {
+  background: #eff6ff;
+  color: #1e40af;
+  border: 1px solid #bfdbfe;
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 12.5px;
+  margin: 0 0 12px;
+}
 
 /* Buttons */
 .btn-primary {
@@ -405,6 +414,16 @@ html, body {
   align-items: center;
   justify-content: center;
 }
+.user-role-badge {
+  border-radius: 99px;
+  padding: 2px 6px;
+  background: #e2e8f0;
+  color: #334155;
+  font-size: 10.5px;
+  font-weight: 650;
+}
+.user-pill[data-role="owner"] .user-role-badge { background: #dbeafe; color: #1e40af; }
+.user-pill[data-role="author"] .user-role-badge { background: #d1fae5; color: #065f46; }
 .logout-btn {
   border: none;
   background: transparent;
@@ -1725,14 +1744,21 @@ mark.ann-mark.is-active,
 }
 
 @media (max-width: 650px) {
-  .topbar { display: grid; grid-template-columns: auto minmax(0, 1fr); height: auto; padding: 4px 6px; gap: 3px; }
-  .topbar-left { grid-area: 1 / 1; }
-  .topbar-right { grid-area: 1 / 2; justify-content: end; gap: 3px; }
-  .topbar-center { grid-area: 2 / 1 / 3 / 3; justify-content: safe center; }
+  .app-shell { --topbar-height: 100px; }
+  .topbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    min-height: var(--topbar-height);
+    height: auto;
+    padding: 4px 6px;
+    gap: 3px;
+  }
+  .topbar-left { justify-content: center; }
+  .topbar-center { justify-content: safe center; }
+  .topbar-right { justify-content: center; flex-wrap: wrap; gap: 3px; }
   .pane-tools button { padding: 4px; }
   .user-pill { max-width: 100%; min-width: 0; }
   #user-name-label { display: none; }
-  .toc-sidebar, .toc-backdrop { top: 64px; }
 }
 
 .seg-btn .translated-label, .drawer-tab .translated-label, .mobile-fab .translated-label,
@@ -1744,8 +1770,22 @@ mark.ann-mark.is-active,
   padding: 0;
 }
 
-#name-dialog { max-width: min(400px, calc(100vw - 32px)); }
-#name-dialog::backdrop { background: rgba(15, 23, 42, 0.34); }
+.workspace-dialog { max-width: min(400px, calc(100vw - 32px)); }
+.workspace-dialog::backdrop { background: rgba(15, 23, 42, 0.34); }
+.workspace-dialog h2 { font-size: 17px; margin: 0 0 16px; }
+.workspace-dialog-actions { display: flex; justify-content: flex-end; margin-top: 16px; }
+.share-links-list { display: grid; gap: 8px; }
+.share-links-list > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 13px;
+}
+.share-links-list p { margin: 0; color: var(--text-muted); font-size: 13px; }
 .empty-notes { color: var(--text-muted); }
 .margin-header { flex-wrap: wrap; }
 .margin-summary { margin-inline-start: auto; }
