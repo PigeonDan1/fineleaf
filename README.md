@@ -38,10 +38,11 @@ Fineleaf ships with **[AGENTS.md](./AGENTS.md)** and **[fineleaf-deploy](./skill
 
 ```text
 Clone https://github.com/whk-sjtu/fineleaf.git (or open my existing checkout) and follow AGENTS.md to deploy a Fineleaf review site for my paper.
-First run `python3 src/cli/fineleaf.py doctor --json` to detect Node, PyMuPDF, and installed LaTeX compilers, then ask me concisely about:
+First run `python3 src/cli/fineleaf.py doctor --json` to detect Node, PyMuPDF, LaTeXML-oxide, and installed LaTeX compilers, then ask me concisely about:
 1. Hosting target (Local Node, Cloudflare Workers + D1, ChatGPT Sites, or Docker / Cloud Run / VPS)
 2. Auth mode (none, passcode, or accounts)
 3. Paths to my main .tex, .bib/.bbl, .aux, and compiled PDF (plus which LaTeX compiler option I want if none is installed locally)
+4. Whether to install LaTeXML-oxide if it is missing. Recommend the standalone download (about 22 MB), especially for custom macros, local styles, theorems, algorithms, or TikZ.
 
 Then configure paper.config.json, verify the parsed paper and PDF map, start or deploy the server, push the paper + PDF, and set up .env for ongoing review sync.
 ```
@@ -50,7 +51,9 @@ Then configure paper.config.json, verify the parsed paper and PDF map, start or 
 
 ## 30-Second Quickstart
 
-Requires **Node.js ≥ 24** (built-in `node:sqlite` + zero external npm dependencies for the web server) and **Python ≥ 3.10 + `pymupdf`** for LaTeX/PDF parsing and sync.
+Requires **Node.js ≥ 24** for the server and **Python ≥ 3.10** for the CLI. Install PyMuPDF for PDF mapping and PDF artwork.
+
+The default parser uses LaTeXML-oxide when installed. Run `python3 src/cli/fineleaf.py doctor` to check its version or get the checksum-verified install command. See [Choosing a manuscript parser](./docs/workflow.md#choosing-a-manuscript-parser) for parser settings.
 
 ```bash
 git clone https://github.com/whk-sjtu/fineleaf.git && cd fineleaf

@@ -2,6 +2,7 @@
   "tex": "paper/main.tex",
   "slug": "paper",
   "defaultLang": "en",
+  "parser": "auto",
   "numbering": "auto",
   "out": "public/paper_data.json",
   "figures_dir": "public/figures",

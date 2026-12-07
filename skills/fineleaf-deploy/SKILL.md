@@ -22,6 +22,7 @@ Before editing infrastructure or deploying, confirm:
    - `accounts` (email/username + salted password in DB, optional invite code)
 3. **Source paths & LaTeX compilation**: main `.tex`, optional `.bib` / `.bbl` / `.aux`, compiled `.pdf`. If `doctor` detects no local compiler (`latexmk`/`pdflatex`/`xelatex`/`tectonic`), confirm whether to use Tectonic/TinyTeX, Docker, GitHub Actions (`xu-cheng/latex-action`), or Overleaf Git sync (never send unpublished manuscripts to public remote TeX APIs without consent).
 4. **Agent attribution**: preferred `FINELEAF_AGENT_NAME` (e.g., `Claude`, `Codex`, `Gemini`).
+5. **Manuscript parser**. Inspect the source for custom macros and local styles, theorems, algorithms, and TikZ. If the doctor report shows `latexml_oxide` is missing, recommend the standalone download (about 22 MB) and confirm before running the checksum-verified installation command. The default `auto` setting selects the installed parser.
 
 ## Step 2: Configure & Build Paper Locally
 
@@ -34,7 +35,7 @@ Before editing infrastructure or deploying, confirm:
    ```bash
    python3 src/cli/fineleaf.py build --pdf <MAIN_PDF>
    ```
-   Verify all sections, equations, figures, tables, footnotes, and references parse cleanly without fatal errors. Add project-specific macros to `paper.config.json` under `unwrap_macros` / `drop_macros` if needed.
+   Review the conversion diagnostics and check sections, equations, figures, tables, footnotes, references, and the PDF map. With the built-in parser, configure any paper-specific formatting macros under `unwrap_macros` or `drop_macros`.
 
 ## Step 3: Provision & Deploy Server
 

@@ -39,6 +39,9 @@ Then ask one concise confirmation covering any unknowns:
    - If `doctor` reports no local TeX compiler: confirm whether the user wants to install lightweight **Tectonic** / **TinyTeX**, use **Docker (`texlive/texlive`)**, or compile via **GitHub Actions (`xu-cheng/latex-action`)** / **Overleaf Git sync**.
 4. **Sync Identity**:
    - Agent display name for `FINELEAF_AGENT_NAME` (e.g., `"Codex"`, `"Claude"`, `"Gemini"`).
+5. **Manuscript Parser**:
+   - Check `latexml_oxide` in the doctor report and inspect the main source and its inputs for custom macros or local styles, `amsthm`, algorithm packages, and TikZ.
+   - If LaTeXML-oxide is missing, recommend the standalone download (about 22 MB) and ask whether to install it. On approval, use the checksum-verified command from `doctor`. Keep `parser` set to `auto` unless a specific parser is requested.
 
 ---
 
@@ -51,7 +54,7 @@ Then ask one concise confirmation covering any unknowns:
    - `SYNC_API_KEY`: at least 24 random URL-safe chars.
    - `AUTH_TOKEN_SECRET`: random 32+ byte hex secret.
    - `AUTH_PASSCODE` (if `AUTH_MODE=passcode`): user-chosen or random 8–12 char passcode.
-3. Create `paper.config.json` from `paper.config.example.json` pointing to the user's `.tex`, `.bib`/`.bbl`, `.aux`, and figure directories. Add any paper-specific LaTeX helper macros under `"unwrap_macros"` or `"drop_macros"` so the parsed HTML reads cleanly.
+3. Create `paper.config.json` from `paper.config.example.json` pointing to the user's `.tex`, `.bib`/`.bbl`, `.aux`, and figure directories. For the built-in parser, use `"unwrap_macros"` or `"drop_macros"` to handle paper-specific formatting macros.
 
 ### Step B: Parse & Verify Locally
 

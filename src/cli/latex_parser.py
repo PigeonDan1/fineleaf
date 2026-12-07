@@ -1142,7 +1142,9 @@ class Parser:
                     except ValueError:
                         self.warnings.append(f"Invalid PDF trim for {name}; rendered the full page")
                         box = page.rect
-                pixmap = page.get_pixmap(dpi=200, clip=box, alpha=False)
+                # Cap the raster size for artwork exported on oversized PDF pages.
+                scale = min(200 / 72, 4096 / max(box.width, box.height))
+                pixmap = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=box, alpha=False)
                 pixmap.save(destination)
                 dimensions = pixmap.width, pixmap.height
         else:
