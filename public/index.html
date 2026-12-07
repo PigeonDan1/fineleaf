@@ -127,7 +127,32 @@
 
       <section id="pdf-pane" data-i18n-aria-label="pdf" hidden>
         <div id="pdf-status" role="status"></div>
-        <div id="pdf-pages"></div>
+        <div id="pdf-content">
+          <div class="pdf-toolbar-position">
+            <div id="pdf-toolbar" role="group" data-i18n-aria-label="pdfControls" hidden>
+              <div class="pdf-toolbar-group">
+                <input id="pdf-page-number" type="text" inputmode="numeric" data-i18n-title="pdfCurrentPage" data-i18n-aria-label="pdfCurrentPage" />
+                <span>/ <span id="pdf-page-total"></span></span>
+              </div>
+              <div class="pdf-toolbar-group">
+                <button id="pdf-zoom-out" type="button" data-i18n-title="pdfZoomOut" data-i18n-aria-label="pdfZoomOut">
+                  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 8h8" /></svg>
+                </button>
+                <input id="pdf-zoom" type="text" inputmode="decimal" data-i18n-title="pdfZoom" data-i18n-aria-label="pdfZoom" />
+                <button id="pdf-zoom-in" type="button" data-i18n-title="pdfZoomIn" data-i18n-aria-label="pdfZoomIn">
+                  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 8h8M8 4v8" /></svg>
+                </button>
+              </div>
+              <button id="pdf-fit-width" type="button" data-i18n-title="pdfFitWidth" data-i18n-aria-label="pdfFitWidth">
+                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4v8m12-8v8M4.5 8h7M6 6.5 4.5 8 6 9.5m4-3 1.5 1.5L10 9.5" /></svg>
+              </button>
+              <button id="pdf-lock-horizontal" type="button" aria-pressed="false" data-i18n-title="pdfLockHorizontal" data-i18n-aria-label="pdfLockHorizontal">
+                <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="7" width="9" height="6.5" rx="1.5" /><path class="pdf-lock-open" d="M5.5 7V5a2.5 2.5 0 0 1 4.8-1" /><path class="pdf-lock-closed" d="M5.5 7V5a2.5 2.5 0 1 1 5 0v2" /></svg>
+              </button>
+            </div>
+          </div>
+          <div id="pdf-pages"></div>
+        </div>
       </section>
 
       <!-- Center Single-Column Paper -->

@@ -58,6 +58,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     fetchPdfBytes,
     isReady: () => Boolean(auth && paperData),
     getPaperHash: () => paperHash,
+    ...(demo ? {defaultZoom:135, defaultLocked:true} : {}),
   });
   const scrollbars = [
     overlayScrollbar($('pdf-pane'), $('pdf-pages'), 'pdf', viewer.lead),
@@ -1843,6 +1844,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
       await (await demoAdapter).resetDemo();
       await signIn('guest', {});
       filterStatus = 'all';
+      viewer.resetView();
       paperStage.scrollTop = 0;
       marginCanvas.scrollTop = 0;
       await enterWorkspace();

@@ -60,6 +60,14 @@ Typography:
    - Overleaf-style `7px` draggable splitters between visible panes (double-click or `Home` resets defaults).
    - Zero-layout-width translucent overlay scrollbars (`.scroll-thumb`) on TOC, PDF, Paper, and Margin Notes.
 
+## PDF Viewer Toolbar
+
+An icon toolbar floats at the top center of the PDF viewport. It fades to 40% opacity when idle and becomes fully opaque on hover, keyboard focus, or touchscreens. The page field jumps to the entered page and scrolls Text to match when both panes are open.
+
+Zoom is relative to the pane width. The field accepts `135`, `135%`, or `1.35` within the 50%–400% range. Enter or blur applies an edit, Escape cancels it, and Fit width returns to 100%. Resizing preserves the zoom and horizontal center and redraws visible pages after the splitter settles. Above 100%, the bottom scrollbar pans horizontally. The lock holds the current horizontal position during vertical navigation and Text sync.
+
+The demo opens at 135% with the page centered and horizontal scrolling locked. Reset Demo restores these settings.
+
 ---
 
 ## 3-Tier Auth Gate UI (`#auth-gate`)

@@ -1,9 +1,23 @@
 import { bindTranslation } from "./i18n.mjs";
+import { overlayScrollbar } from "./scrollbars.mjs";
 
-export function pdfViewer({fetchPdfMap, fetchPdfBytes, isReady, getPaperHash}) {
+export function pdfViewer({fetchPdfMap, fetchPdfBytes, isReady, getPaperHash, defaultZoom = 100, defaultLocked = false}) {
   const pane=document.getElementById('pdf-pane'), stack=document.getElementById('pdf-pages');
   const status=document.getElementById('pdf-status'), stage=document.getElementById('paper-stage');
   const body=document.getElementById('paper-body');
+  const toolbar = document.getElementById('pdf-toolbar');
+  const pageInput = document.getElementById('pdf-page-number');
+  const pageTotal = document.getElementById('pdf-page-total');
+  const zoomInput = document.getElementById('pdf-zoom');
+  const zoomOut = document.getElementById('pdf-zoom-out');
+  const zoomIn = document.getElementById('pdf-zoom-in');
+  const lockButton = document.getElementById('pdf-lock-horizontal');
+  const minZoom = 50, maxZoom = 400, focusRatio = .37;
+  let zoom = defaultZoom, locked = defaultLocked, selectedPage;
+  let center = .5, left = 0, viewportWidth = 0, contentWidth = 0;
+  const horizontalScrollbar = overlayScrollbar(pane, stack, 'pdfHorizontalScroll', null, {
+    horizontal:true, isDisabled:() => locked,
+  });
   let map, doc, pages=[], bound=false, visible=false, frame=0, rendering=0;
   let generation=0, loading=false, resizeTimer, resizing=false, lastChecked=0, lastAnchor='';
   let destinations = new Map();
@@ -46,6 +60,122 @@ export function pdfViewer({fetchPdfMap, fetchPdfBytes, isReady, getPaperHash}) {
   let leader = null, lastSource = stage, settleTimer, column = 0;
   const written = new Map();
 
+  function positionHorizontally() {
+    if (!pane.clientWidth) return;
+    viewportWidth = pane.clientWidth;
+    contentWidth = pane.scrollWidth;
+    pane.scrollLeft = clamp(center * contentWidth - viewportWidth / 2, 0, contentWidth - viewportWidth);
+    left = pane.scrollLeft;
+  }
+
+  function trackHorizontal() {
+    // Resizing can clamp scrollLeft before the observer restores the saved center.
+    if (pane.clientWidth !== viewportWidth || pane.scrollWidth !== contentWidth) return false;
+    if (pane.scrollLeft !== left) {
+      if (locked) pane.scrollLeft = left;
+      else {
+        left = pane.scrollLeft;
+        center = (left + viewportWidth / 2) / contentWidth;
+      }
+    }
+    return true;
+  }
+
+  function focusOffset() { return pane.clientHeight * focusRatio; }
+
+  function pageAtFocus() {
+    const focus = pane.scrollTop + focusOffset();
+    return pages.find(({el}) => el.offsetTop + el.clientHeight > focus) || pages.at(-1);
+  }
+
+  function pageValue() { return String(selectedPage ?? pageAtFocus()?.number ?? ''); }
+  function zoomValue() { return `${zoom}%`; }
+
+  function updateZoom() {
+    pane.style.setProperty('--pdf-width', zoomValue());
+    positionHorizontally();
+    zoomInput.value = zoomValue();
+    zoomOut.disabled = zoom <= minZoom;
+    zoomIn.disabled = zoom >= maxZoom;
+    horizontalScrollbar();
+  }
+
+  function scrollVertically(el, top) {
+    el.scrollTo({top, left:el.scrollLeft, behavior:'instant'});
+    written.set(el, el.scrollTop);
+  }
+
+  function setZoom(value) {
+    const next = clamp(Math.round(value), minZoom, maxZoom);
+    if (next === zoom) return;
+    trackHorizontal();
+    const page = pageAtFocus()?.el;
+    const fraction = page ? (pane.scrollTop + focusOffset() - page.offsetTop) / page.clientHeight : 0;
+    zoom = next;
+    updateZoom();
+    if (page) scrollVertically(pane, page.offsetTop + fraction * page.clientHeight - focusOffset());
+    schedule();
+  }
+
+  function setLocked(value) {
+    locked = value;
+    pane.classList.toggle('pdf-horizontal-locked', locked);
+    lockButton.setAttribute('aria-pressed', String(locked));
+    horizontalScrollbar();
+  }
+
+  function resetView() {
+    zoom = defaultZoom;
+    center = .5;
+    selectedPage = undefined;
+    setLocked(defaultLocked);
+    updateZoom();
+    scrollVertically(pane, 0);
+    schedule();
+  }
+
+  function bindInput(input, read, commit) {
+    let edited = false;
+    input.addEventListener('focus', () => input.select());
+    input.addEventListener('input', () => { edited = true; });
+    input.addEventListener('blur', () => {
+      if (edited) commit(input.value.trim());
+      edited = false;
+      input.value = read();
+    });
+    input.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' && event.key !== 'Escape') return;
+      event.preventDefault();
+      if (event.key === 'Escape') edited = false;
+      input.blur();
+    });
+  }
+
+  bindInput(zoomInput, zoomValue, input => {
+    const value = input.replace(',', '.');
+    if (!/^[-+]?(?:\d+(?:\.\d*)?|\.\d+)\s*%?$/.test(value)) return;
+    const number = parseFloat(value);
+    const ratio = !value.endsWith('%') && Math.abs(number) < 10;
+    setZoom(ratio ? number * 100 : number);
+  });
+  bindInput(pageInput, pageValue, value => {
+    if (!pages.length || !/^[+-]?\d+$/.test(value)) return;
+    const number = clamp(Number(value), 1, pages.length);
+    const {el} = pages[number - 1];
+    selectedPage = number;
+    if (twoColumns(number)) column = 0;
+    lead(pane);
+    scrollVertically(pane, el.offsetTop + Math.min(0, el.clientHeight / 2 - focusOffset()));
+    schedule();
+  });
+  zoomOut.addEventListener('click', () => setZoom(zoom - 10));
+  zoomIn.addEventListener('click', () => setZoom(zoom + 10));
+  document.getElementById('pdf-fit-width').addEventListener('click', () => setZoom(100));
+  lockButton.addEventListener('click', () => {
+    trackHorizontal();
+    setLocked(!locked);
+  });
+
   function lead(source) {
     if (!bound) return;
     lastSource = leader = source;
@@ -59,22 +189,29 @@ export function pdfViewer({fetchPdfMap, fetchPdfBytes, isReady, getPaperHash}) {
     if (Math.abs(delta) <= 0.75) return;
     const step = reduced.matches || Math.abs(delta) > el.clientHeight * 2
       ? delta : Math.sign(delta) * Math.max(1, Math.abs(delta) * .28);
-    el.scrollTo({top: el.scrollTop + step, behavior: 'instant'});
-    written.set(el, el.scrollTop);
+    if (el === pane) selectedPage = undefined;
+    scrollVertically(el, el.scrollTop + step);
     schedule();
   }
 
   function track(el) {
-    for (const type of ['wheel', 'touchmove']) {
-      el.addEventListener(type, event => {
-        if (!event.ctrlKey && (type !== 'wheel' || event.deltaY)) lead(el);
-      }, {passive: true});
-    }
+    let lastTop = el.scrollTop;
+    el.addEventListener('wheel', event => {
+      if (!event.ctrlKey && !event.shiftKey && event.deltaY) lead(el);
+    }, {passive: true});
+    if (el !== pane) el.addEventListener('touchmove', () => lead(el), {passive: true});
     el.addEventListener('keydown', event => {
+      if (el === pane && event.target !== pane) return;
       if (['ArrowDown','ArrowUp','PageDown','PageUp','Home','End',' '].includes(event.key)) lead(el);
     });
     el.addEventListener('scroll', () => {
-      if (bound && el.scrollTop !== written.get(el) && (!leader || leader === el)) lead(el);
+      const stableWidth = el !== pane || trackHorizontal();
+      const top = el.scrollTop;
+      if (stableWidth && top !== lastTop && top !== written.get(el)) {
+        if (el === pane) selectedPage = undefined;
+        if (el === pane || !leader || leader === el) lead(el);
+      }
+      lastTop = top;
       written.delete(el);
       schedule();
     }, {passive: true});
@@ -146,7 +283,8 @@ export function pdfViewer({fetchPdfMap, fetchPdfBytes, isReady, getPaperHash}) {
       let previous = 0;
       for (const part of parts) {
         const end = part.top + part.height;
-        if (end > top && part.top < bottom) {
+        const onPage = selectedPage ? part.region.page === selectedPage : end > top && part.top < bottom;
+        if (onPage) {
           const gap = Math.max(0, part.top - focus, focus - end);
           // Resolve the page and reading column before choosing a line. Otherwise
           // each paragraph break can send Text back across the facing column.
@@ -180,7 +318,7 @@ export function pdfViewer({fetchPdfMap, fetchPdfBytes, isReady, getPaperHash}) {
       }
     }
     const textFocus = paper.top + paper.height * .31;
-    const pdfOffset = bounds.height * .37;
+    const pdfOffset = bounds.height * focusRatio;
     const fromPdf = lastSource === pane;
     let anchor, floatAnchor;
     if (fromPdf) {
@@ -243,6 +381,7 @@ export function pdfViewer({fetchPdfMap, fetchPdfBytes, isReady, getPaperHash}) {
     if (!visible || !map || !doc) return;
     const bounds=pane.getBoundingClientRect(), paper=stage.getBoundingClientRect();
     const highlights = syncPanes(bounds, paper);
+    if (document.activeElement !== pageInput) pageInput.value = pageValue();
     pane.dataset.anchor=bound?lastAnchor:'';
     // Keep only the current screen and its immediate neighbors rasterized.
     const near=[];
@@ -272,6 +411,8 @@ export function pdfViewer({fetchPdfMap, fetchPdfBytes, isReady, getPaperHash}) {
     generation++;visible=false;bound=false;loading=false;map=null;destinations.clear();resetBinding();lastChecked=0;
     for(const page of pages) page.task?.cancel();
     const old=doc;doc=null;old?.destroy();pages=[];stack.replaceChildren();setStatus();
+    toolbar.hidden = true;
+    resetView();
   }
   async function refresh(force=false) {
     if(!visible || !isReady() || loading || (!force && Date.now()-lastChecked<30000)) return;
@@ -297,6 +438,12 @@ export function pdfViewer({fetchPdfMap, fetchPdfBytes, isReady, getPaperHash}) {
         overlay.className='pdf-overlay';el.append(overlay);stack.append(el);
         return {el,overlay,number:index+1,size:0};
       });
+      selectedPage = undefined;
+      pageTotal.textContent = pages.length;
+      pageInput.style.setProperty('--pdf-page-digits', String(pages.length).length);
+      pageInput.value = pageValue();
+      toolbar.hidden = !pages.length;
+      positionHorizontally();
       schedule();
       const labels = await namedEntries(nextDoc, next.pages);
       if (doc === nextDoc) { destinations = labels; schedule(); }
@@ -308,17 +455,22 @@ export function pdfViewer({fetchPdfMap, fetchPdfBytes, isReady, getPaperHash}) {
     if (bound !== (p.pdf && p.text)) resetBinding();
     visible=p.pdf;bound=p.pdf && p.text;
     if(opening) refresh(true);
+    horizontalScrollbar();
     schedule();
   }
   track(stage);
   track(pane);
-  new ResizeObserver(()=>{
+  const resize = new ResizeObserver(()=>{
+    positionHorizontally();
     resizing=true;clearTimeout(resizeTimer);
     resizeTimer=setTimeout(()=>{resizing=false;schedule();},140);
     schedule();
-  }).observe(stack);
+  });
+  resize.observe(pane);
+  resize.observe(stack);
   new ResizeObserver(schedule).observe(body);
-  return {layout,refresh,clear,schedule,lead, leadText: () => lead(stage), jump(id){
+  resetView();
+  return {layout,refresh,clear,resetView,schedule,lead, leadText: () => lead(stage), jump(id){
     const region=map?.blocks[id]?.regions[0];
     if(!region || bound) return false;
     const p=pages[region.page-1].el;

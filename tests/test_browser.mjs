@@ -56,8 +56,8 @@ async function upload(origin) {
 }
 
 async function checkedPage(run, options = {}) {
-  const {viewport, invalidPasscode = false, permissions = [], locale = 'en-US', workflowMediaPrefix} = options;
-  const context = await browser.newContext({viewport, reducedMotion:'reduce', locale, permissions});
+  const {viewport, hasTouch = false, invalidPasscode = false, permissions = [], locale = 'en-US', workflowMediaPrefix} = options;
+  const context = await browser.newContext({viewport, hasTouch, reducedMotion:'reduce', locale, permissions});
   const page = await context.newPage();
   page.setDefaultTimeout(9000);
   const errors = [];
@@ -434,6 +434,152 @@ async function checkPdfScrollSync(page) {
   console.log(`PASS PDF to Text. 14/figure-4, 15/figure-5, steady prose over Figure 2 on 4/${mixedPage[0]}`);
 }
 
+async function checkPdfToolbar(page) {
+  const pane = page.locator('#pdf-pane');
+  const toolbar = page.locator('#pdf-toolbar');
+  const zoom = page.locator('#pdf-zoom');
+  const pageNumber = page.locator('#pdf-page-number');
+  const lock = page.locator('#pdf-lock-horizontal');
+  const scrollbar = page.locator('.scroll-thumb[data-scroller="pdf-pane"][aria-orientation="horizontal"]');
+  const geometry = () => pane.evaluate(el => {
+    const width = el.clientWidth, content = el.scrollWidth;
+    return {width, content, left:el.scrollLeft, top:el.scrollTop, center:(el.scrollLeft + width / 2) / content};
+  });
+  const setField = async (field, value, key = 'Enter') => {
+    await field.fill(value);
+    await field.press(key);
+  };
+  const opacity = () => toolbar.evaluate(el => Number(getComputedStyle(el).opacity));
+  await visible(page, '#pdf-pages canvas');
+  await visible(page, '#pdf-toolbar');
+  assert.equal(await zoom.inputValue(), '135%');
+  assert.equal(await lock.getAttribute('aria-pressed'), 'true');
+  assert.equal(await pageNumber.inputValue(), '1');
+  await textIs(page, '#pdf-page-total', String(map.pages.length));
+  assert.equal(await opacity(), .4);
+  await toolbar.hover();
+  assert.equal(await opacity(), 1);
+  await page.mouse.move(0, 0);
+  await zoom.focus();
+  assert.equal(await opacity(), 1);
+  await zoom.press('Escape');
+  assert.equal(await opacity(), .4);
+
+  const initial = await geometry();
+  assert.ok(Math.abs(initial.content / initial.width - 1.35) < .01);
+  assert.ok(Math.abs(initial.center - .5) < .002);
+  const visibleEdges = [initial.left / initial.content, (initial.left + initial.width) / initial.content];
+  for (const [id, block] of Object.entries(map.blocks)) {
+    for (const {rect:[left, , right]} of block.regions) {
+      assert.ok(left >= visibleEdges[0] && right <= visibleEdges[1], `${id} fits inside the centered crop`);
+    }
+  }
+
+  await page.locator('#pdf-zoom-out').click();
+  assert.equal(await zoom.inputValue(), '125%');
+  await page.locator('#pdf-zoom-in').click();
+  assert.equal(await zoom.inputValue(), '135%');
+  await setField(zoom, '1.5');
+  assert.equal(await zoom.inputValue(), '150%');
+  await zoom.fill('175%');
+  await zoom.blur();
+  assert.equal(await zoom.inputValue(), '175%');
+  await setField(zoom, '250', 'Escape');
+  assert.equal(await zoom.inputValue(), '175%');
+  await setField(zoom, '999');
+  assert.equal(await zoom.inputValue(), '400%');
+  await setField(pageNumber, '6');
+  await page.waitForFunction(() => document.querySelector('#paper-stage').scrollTop > 1000);
+  await setField(pageNumber, '1');
+  await page.waitForFunction(() => document.querySelector('#paper-stage').scrollTop < 100);
+  await setField(zoom, '20%');
+  assert.equal(await zoom.inputValue(), '50%');
+  await page.locator('#pdf-fit-width').click();
+  assert.equal(await zoom.inputValue(), '100%');
+  await scrollbar.waitFor({state:'hidden'});
+  await noOverflow(page, [...workspace, '#pdf-pane']);
+
+  await setField(zoom, '200');
+  await visible(page, '.scroll-thumb[data-scroller="pdf-pane"][aria-orientation="horizontal"]');
+  assert.equal(await scrollbar.getAttribute('aria-disabled'), 'true');
+  await lock.click();
+  assert.equal(await lock.getAttribute('aria-pressed'), 'false');
+  const equation = page.locator('#toc-nav a[href="#subsubsec-3.2.1"]');
+  async function showEquation() {
+    await equation.click();
+    await page.locator('#eq-1').evaluate(el => {
+      const text = document.querySelector('#paper-stage');
+      const rect = el.getBoundingClientRect();
+      text.dispatchEvent(new WheelEvent('wheel', {deltaY:1}));
+      text.scrollTop += rect.top + rect.height / 2 - text.getBoundingClientRect().top - text.clientHeight * .31;
+    });
+    await page.waitForFunction(() => document.querySelector('#pdf-pane').dataset.anchor === 'eq-1');
+  }
+  await showEquation();
+  const beforePan = await geometry();
+  await pane.hover({position:{x:60,y:100}});
+  await page.mouse.wheel(55, 0);
+  await page.waitForFunction(left => document.querySelector('#pdf-pane').scrollLeft > left, beforePan.left);
+  const thumb = await scrollbar.boundingBox();
+  const paneBounds = await pane.boundingBox();
+  assert.ok(Math.abs(thumb.y + thumb.height - paneBounds.y - paneBounds.height) < 1);
+  const beforeDrag = await geometry();
+  await page.mouse.move(thumb.x + thumb.width / 2, thumb.y + thumb.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(thumb.x + thumb.width / 2 - 18, thumb.y + thumb.height / 2, {steps:4});
+  await page.mouse.up();
+  const panned = await geometry();
+  assert.ok(panned.left < beforeDrag.left);
+  assert.equal(panned.top, beforePan.top);
+  assert.equal(await pane.getAttribute('data-anchor'), 'eq-1');
+  const barBounds = await toolbar.boundingBox();
+  assert.ok(Math.abs(barBounds.x + barBounds.width / 2 - paneBounds.x - paneBounds.width / 2) < 1);
+
+  const splitter = await page.locator('#pdf-pane + .pane-splitter').boundingBox();
+  await page.mouse.move(splitter.x + splitter.width / 2, splitter.y + 120);
+  await page.mouse.down();
+  await page.mouse.move(splitter.x + splitter.width / 2 + 75, splitter.y + 120, {steps:8});
+  await page.mouse.up();
+  await page.waitForFunction(width => document.querySelector('#pdf-pane').clientWidth > width + 60, panned.width);
+  const resized = await geometry();
+  assert.equal(await zoom.inputValue(), '200%');
+  assert.ok(Math.abs(resized.content / resized.width - 2) < .01);
+  assert.ok(Math.abs(resized.center - panned.center) < .003);
+  await page.waitForFunction(() => {
+    const canvas = document.querySelector('.pdf-page[data-page="4"] canvas');
+    return canvas && Math.abs(canvas.width - canvas.clientWidth * devicePixelRatio) <= 1;
+  });
+
+  await lock.click();
+  await pane.hover({position:{x:60,y:100}});
+  const locked = await geometry();
+  await page.mouse.wheel(-110, 100);
+  await page.waitForFunction(top => document.querySelector('#pdf-pane').scrollTop > top, locked.top);
+  assert.equal((await geometry()).left, locked.left);
+  await pane.evaluate(el => { el.scrollLeft = 0; });
+  await page.waitForFunction(left => document.querySelector('#pdf-pane').scrollLeft === left, locked.left);
+
+  await setField(pageNumber, '999');
+  assert.equal(await pageNumber.inputValue(), String(map.pages.length));
+  await page.waitForFunction(() => document.querySelector('#pdf-pane').dataset.anchor === 'figure-5');
+  await setField(pageNumber, '0');
+  assert.equal(await pageNumber.inputValue(), '1');
+  await page.waitForFunction(() => document.querySelector('#paper-stage').scrollTop < 100);
+  await setField(pageNumber, '4');
+  assert.equal(await pageNumber.inputValue(), '4');
+  await showEquation();
+  assert.equal((await geometry()).left, locked.left);
+
+  await lock.click();
+  await page.locator('#demo-reset-btn').click();
+  await textIs(page, '#toast', 'Demo restored');
+  assert.equal(await zoom.inputValue(), '135%');
+  assert.equal(await lock.getAttribute('aria-pressed'), 'true');
+  assert.ok(Math.abs((await geometry()).center - .5) < .002);
+  await noOverflow(page, workspace);
+  console.log('PASS PDF toolbar: zoom, page jumps, hover and focus, panning, resize, lock and demo reset');
+}
+
 async function checkSeededQuotes(page) {
   for (const id of ['d-eq-1', 'd-attn-1', 'd-fn-1', 'd-res-1']) {
     const quote = page.locator(`.comment-card[data-comment-id="${id}"] .cc-quote`);
@@ -541,7 +687,7 @@ async function postNote(page, selector, phrase, title, suggestion) {
 }
 
 const accepted = '#paper-sheet .ann-accepted';
-const workspace = ['#app', '#workspace-grid', '#paper-stage', '#pdf-pane', '#margin-canvas'];
+const workspace = ['#app', '#workspace-grid', '#paper-stage', '#margin-canvas'];
 const panes = ['#toc-sidebar', '#pdf-pane', '#paper-stage', '#margin-pane'];
 const plainBlock = '#paper-body [data-block-id="p-sec-1-3"]';
 const plainPhrase = 'Attention mechanisms';
@@ -637,6 +783,9 @@ try {
       await page.locator('#btn-toggle-pdf').click();
       await visible(page, '#pdf-pages canvas');
       await visible(page, '#pdf-pages .pdf-highlight');
+      assert.equal(await page.locator('#pdf-zoom').inputValue(), '100%');
+      assert.equal(await page.locator('#pdf-lock-horizontal').getAttribute('aria-pressed'), 'false');
+      await noOverflow(page, [...workspace, '#pdf-pane']);
       const download = page.waitForEvent('download');
       await page.locator('#btn-download-pdf').click();
       assert.equal((await download).suggestedFilename(), paper.slug + '.pdf');
@@ -693,6 +842,10 @@ try {
   try {
     const start = address(server) + sitePrefix;
     if (existsSync(join(site, 'index.html'))) await checkLanding(start);
+    await checkedPage(async page => {
+      await page.goto(start + 'demo/');
+      await checkPdfToolbar(page);
+    }, {viewport:{width:1440, height:900}});
     await checkedPage(async page => {
       await page.goto(start + 'demo/');
       await checkPdfScrollSync(page);
@@ -799,11 +952,18 @@ try {
           await noOverflow(page, workspace);
           await page.locator('#btn-close-sheet').click();
           await visible(page, '#btn-mobile-comments');
+          await page.locator('#btn-toggle-pdf').click();
+          await visible(page, '#pdf-toolbar');
+          const pane = await page.locator('#pdf-pane').boundingBox();
+          const toolbar = await page.locator('#pdf-toolbar').boundingBox();
+          assert.ok(toolbar.x >= pane.x && toolbar.x + toolbar.width <= pane.x + pane.width);
+          assert.equal(await page.locator('#pdf-toolbar').evaluate(el => getComputedStyle(el).opacity), '1');
+          assert.equal(await page.locator('#pdf-pane').evaluate(el => getComputedStyle(el).touchAction), 'pan-y pinch-zoom');
         }
         await page.locator('#btn-lang').click();
         await textIs(page, '#btn-toggle-notes', '批注');
         await noOverflow(page, workspace);
-      }, {viewport:{width,height}});
+      }, {viewport:{width,height}, hasTouch:width <= 900});
       console.log(`PASS static /fineleaf/demo/ ${width}×${height}: responsive panes and zero horizontal overflow`);
     }
     console.log('Static demo: 0 console errors, 0 page errors, 0 failed requests, 0 HTTP 404s, 0 orphaned anchors');
