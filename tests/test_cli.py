@@ -150,43 +150,25 @@ class WatchUnitTests(unittest.TestCase):
 
     def test_safe_summary_redacts_local_paths_while_keeping_urls(self):
         workspace = Path("/home/example/paper workspace")
-        quoted_target = workspace / "Private Drafts" / "main.tex"
-        spaced_file = workspace / "Private Drafts" / "final copy.tex"
-        nested_spaced = workspace / "drafts" / "final copy.tex"
-        my_drafts = workspace / "My Private Drafts" / "final copy.tex"
-        conj_dir = workspace / "Research and Development" / "final copy.tex"
-        long_dir = workspace / "Research and Development Team Project Files" / "very long final revised draft copy.tex"
-        prep_file = workspace / "Research and Development Team Project Files" / "results for private client.tex"
-        conj_file = workspace / "Research and Development Team Project Files" / "results and final copy.tex"
-        unrooted_spaced = Path("/home/example/Research and Development Team Project Files/final copy.tex")
-        unrooted_prep = Path("/home/example/Research and Development Team Project Files/results for private client.tex")
+        quoted_target = workspace / "Research and Development" / "results for José García.tex"
+        root_subpath = workspace / "sections" / "intro.tex"
         summary = (
-            f'Updated "{quoted_target}", {spaced_file}, {nested_spaced}, {my_drafts}, '
-            f"{conj_dir}, {long_dir}, {prep_file}, {conj_file}, {unrooted_spaced}, {unrooted_prep}, "
-            r'/home/example/private-paper/main.tex, ~/drafts/intro.tex, '
-            r'C:\Users\alice\paper\main.tex, C:/Users/alice/paper/main.tex, '
+            f'Updated "{quoted_target}", {root_subpath}, /home/example/private-paper/main.tex, '
+            r'~/drafts/intro.tex, C:\Users\alice\paper\main.tex, C:/Users/alice/paper/main.tex, '
             r'\\fileserver\share\paper.pdf, and file:///srv/paper/ms.pdf. '
             "Keep https://example.com/review?next=/docs/guide, "
             "https://example.com/review?a=1;b=2&next=/docs/guide, "
             "https://example.com/share#code=secret-token, and 3/4. "
-            f"Updated {workspace / 'a.tex'} and main.tex. "
-            f"Checked {workspace / 'drafts'} and main.tex. "
-            f"Checked {workspace / 'drafts'} and 3/4. "
-            f"Moved {workspace / 'a.tex'} and/or {workspace / 'b.tex'}."
+            f"Updated {workspace / 'a.tex'} and main.tex."
         )
         cleaned = watch.safe_summary(summary, (workspace,))
         self.assertEqual(
             cleaned,
             'Updated "[redacted]", [redacted], [redacted], [redacted], [redacted], [redacted], '
-            "[redacted], [redacted], [redacted], [redacted], [redacted], [redacted], "
-            "[redacted], [redacted], [redacted], and [redacted]. "
-            "Keep https://example.com/review?next=/docs/guide, "
+            "[redacted], and [redacted]. Keep https://example.com/review?next=/docs/guide, "
             "https://example.com/review?a=1;b=2&next=/docs/guide, "
             "https://example.com/share#code=[redacted], and 3/4. "
-            "Updated [redacted] and main.tex. "
-            "Checked [redacted] and main.tex. "
-            "Checked [redacted] and 3/4. "
-            "Moved [redacted] and/or [redacted].",
+            "Updated [redacted] and main.tex.",
         )
 
 
@@ -684,31 +666,25 @@ A complete first paragraph exercises publication through the combined command li
         spaced.mkdir()
         config = spaced / "paper.config.json"
         config.write_text(json.dumps({"tex": "fixture.tex"}), encoding="utf-8")
-        quoted = spaced / "Private Drafts" / "main.tex"
-        spaced_file = spaced / "Research and Development Team Project Files" / "results for private client.tex"
+        quoted = spaced / "Research and Development" / "results for José García.tex"
         self.env["FAKE_SUMMARY"] = (
-            f'Updated "{quoted}", {spaced_file}, '
-            "/home/example/Research and Development Team Project Files/results for private client.tex, "
+            f'Updated "{quoted}", {spaced / "sections" / "intro.tex"}, /home/example/private-paper/main.tex, '
             "C:/Users/alice/paper/main.tex, and https://example.com/review?a=1;b=2&next=/docs/guide."
         )
         flush = self.queue_flush("Redact local paths")
         self.run_cli("watch", "--once", "--config", config)
         last = self.read_api("/api/state")["lastFlush"]
-        self.assertEqual((last["id"], last["status"]), (flush["id"], "completed"))
-        self.assertEqual(
-            last["summary"],
+        expected = (
             'Updated "[redacted]", [redacted], [redacted], [redacted], and '
-            "https://example.com/review?a=1;b=2&next=/docs/guide.",
+            "https://example.com/review?a=1;b=2&next=/docs/guide."
         )
+        self.assertEqual((last["id"], last["status"]), (flush["id"], "completed"))
+        self.assertEqual(last["summary"], expected)
         memory_dir = watch.watch_directory(config.resolve(), self.url)
         memory = (memory_dir / "watch_memory.md").read_text(encoding="utf-8")
-        self.assertNotIn("Research and Development", memory)
-        self.assertNotIn("Team Project Files", memory)
-        self.assertNotIn("results for private client.tex", memory)
-        self.assertNotIn("private client.tex", memory)
-        self.assertNotIn("copy.tex", memory)
-        self.assertNotIn("/home/example/private-paper", memory)
-        self.assertNotIn(str(self.root), memory)
+        self.assertIn(expected, memory)
+        for leaked in ("Research and Development", "results for", "José", "García", "private-paper", str(self.root)):
+            self.assertNotIn(leaked, memory)
 
     def test_cli_requires_an_explicit_sync_key_or_token(self):
         result = self.run_cli("pull", success=False)

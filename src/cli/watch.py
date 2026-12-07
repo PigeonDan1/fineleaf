@@ -33,24 +33,14 @@ MAX_MEMORY_CHARS = 16_000
 MAX_EVENT_CHARS = 256 * 1024
 MAX_RESULT_CHARS = 1024 * 1024
 SECRET_KEYS = {"SYNC_API_KEY", "FINELEAF_TOKEN", "AUTH_TOKEN_SECRET"}
-SEG_CHAR = r"(?:[^\s\"'`<>|;,)\].\\/]|(?:\.(?=[A-Za-z0-9_-])))"
+PATH_TOKEN = r"(?:[^\s\"'`<>|;,)\].]|\.(?=\S))"
 URL_CHAR = r"(?:[^\s\"'`<>|)\];,.]|[;,.](?=\S))"
-DIR_SKIP = r"(?!and/or\b|to/from\b|\d+/\d+\b)"
-DIR_WORD = r"[A-Za-z0-9_@-]+(?:\.[A-Za-z0-9_@-]+)*"
-EXT_WORD = r"[A-Za-z0-9._@-]*[A-Za-z0-9_-]\.[A-Za-z0-9]{1,12}"
-SPACED_FILENAME = (
-    rf"[A-Za-z0-9_@-]+(?: (?:(?!(?:and|or) {EXT_WORD}(?![A-Za-z0-9_-]))[A-Za-z0-9_@-]+))*"
-    rf" (?!and\b|or\b){EXT_WORD}"
-)
-PATH_DIR_SEG = rf"{SEG_CHAR}+(?: {DIR_SKIP}{DIR_WORD})*(?=[\\/])"
-PATH_ANY_SEG = rf"(?:{SPACED_FILENAME}|{PATH_DIR_SEG}|{SEG_CHAR}+)"
-POSIX_DIR = rf"{DIR_WORD}(?: {DIR_SKIP}{DIR_WORD})*(?=/)"
 LOCAL_PATH_PATTERNS = (
-    rf"file://[\\/]*{PATH_ANY_SEG}(?:[\\/]{PATH_ANY_SEG})*/?",
-    rf"\\\\{SEG_CHAR}+(?:[\\/]{PATH_ANY_SEG})+/?",
-    rf"(?<![A-Za-z0-9_./:-])[A-Za-z]:(?:[\\/]{PATH_ANY_SEG})+/?",
-    rf"(?<![A-Za-z0-9_./:-])~(?:[\\/]{PATH_ANY_SEG})+/?",
-    rf"(?<![A-Za-z0-9_./:-])(?:/{POSIX_DIR})+/(?:{SPACED_FILENAME}|[A-Za-z0-9._@-]*[A-Za-z0-9_@-])/?",
+    rf"file://{PATH_TOKEN}+",
+    rf"\\\\{PATH_TOKEN}+[\\/]{PATH_TOKEN}+",
+    rf"(?<![A-Za-z0-9_./:-])[A-Za-z]:[\\/]{PATH_TOKEN}+",
+    rf"(?<![A-Za-z0-9_./:-])~(?:[\\/]{PATH_TOKEN}+)+/?",
+    rf"(?<![A-Za-z0-9_./:-])/(?:[\w.@&+-]+/)+[\w.@&+-]*[\w-]/?",
 )
 URL_PATTERN = rf"https?://{URL_CHAR}+"
 QUOTED_PATH = re.compile(
@@ -271,12 +261,13 @@ def safe_summary(value, roots=()):
     inner_parts = [f"(?P<url>{URL_PATTERN})"]
     if root_alt:
         inner_parts.append(
-            rf"(?P<root>(?<![A-Za-z0-9_./:-])(?:{root_alt})(?:[\\/]{PATH_ANY_SEG})*/?)"
+            rf"(?P<root>(?<![A-Za-z0-9_./:-])(?:{root_alt})(?:[\\/]{PATH_TOKEN}+)?/?)"
         )
     inner_parts.append(f"(?P<path>{'|'.join(LOCAL_PATH_PATTERNS)})")
     inner_parts.append(r"(?P<code>#code=[^\s\"'`<>|;,)\]]+)")
     inner_regex = re.compile("|".join(inner_parts))
-    outer_regex = re.compile(rf'(?P<quoted>(?<![A-Za-z0-9_])(?P<quote>["\'`])(?P<body>[^\r\n]*?)(?P=quote))|{inner_regex.pattern}')
+    quoted_alt = r'(?:"(?P<dq>[^\r\n"]*)"|`(?P<bq>[^\r\n`]*)`|(?<![A-Za-z0-9_])\'(?P<sq>[^\r\n\']*)\')'
+    outer_regex = re.compile(rf"{quoted_alt}|{inner_regex.pattern}")
 
     def matches_root_body(text):
         return any(text == root or text.startswith(root + "/") or text.startswith(root + "\\") for root in normalized_roots)
@@ -290,12 +281,13 @@ def safe_summary(value, roots=()):
         return "[redacted]"
 
     def redact_outer(match):
-        if match.group("quoted") is not None:
-            quote, body = match.group("quote"), match.group("body")
-            stripped = body.strip()
-            if "://" not in stripped.removeprefix("file://") and (matches_root_body(stripped) or QUOTED_PATH.fullmatch(stripped)):
-                return f"{quote}[redacted]{quote}"
-            return f"{quote}{inner_regex.sub(redact_inner, body)}{quote}"
+        for name, quote in (("dq", '"'), ("bq", "`"), ("sq", "'")):
+            body = match.group(name)
+            if body is not None:
+                stripped = body.strip()
+                if "://" not in stripped.removeprefix("file://") and (matches_root_body(stripped) or QUOTED_PATH.fullmatch(stripped)):
+                    return f"{quote}[redacted]{quote}"
+                return f"{quote}{inner_regex.sub(redact_inner, body)}{quote}"
         return redact_inner(match)
 
     value = outer_regex.sub(redact_outer, value)
