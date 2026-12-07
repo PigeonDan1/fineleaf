@@ -156,11 +156,15 @@ class WatchUnitTests(unittest.TestCase):
         my_drafts = workspace / "My Private Drafts" / "final copy.tex"
         conj_dir = workspace / "Research and Development" / "final copy.tex"
         long_dir = workspace / "Research and Development Team Project Files" / "very long final revised draft copy.tex"
+        prep_file = workspace / "Research and Development Team Project Files" / "results for private client.tex"
+        conj_file = workspace / "Research and Development Team Project Files" / "results and final copy.tex"
         unrooted_spaced = Path("/home/example/Research and Development Team Project Files/final copy.tex")
+        unrooted_prep = Path("/home/example/Research and Development Team Project Files/results for private client.tex")
         summary = (
             f'Updated "{quoted_target}", {spaced_file}, {nested_spaced}, {my_drafts}, '
-            f"{conj_dir}, {long_dir}, {unrooted_spaced}, /home/example/private-paper/main.tex, "
-            r'~/drafts/intro.tex, C:\Users\alice\paper\main.tex, C:/Users/alice/paper/main.tex, '
+            f"{conj_dir}, {long_dir}, {prep_file}, {conj_file}, {unrooted_spaced}, {unrooted_prep}, "
+            r'/home/example/private-paper/main.tex, ~/drafts/intro.tex, '
+            r'C:\Users\alice\paper\main.tex, C:/Users/alice/paper/main.tex, '
             r'\\fileserver\share\paper.pdf, and file:///srv/paper/ms.pdf. '
             "Keep https://example.com/review?next=/docs/guide, "
             "https://example.com/review?a=1;b=2&next=/docs/guide, "
@@ -173,8 +177,9 @@ class WatchUnitTests(unittest.TestCase):
         cleaned = watch.safe_summary(summary, (workspace,))
         self.assertEqual(
             cleaned,
-            'Updated "[redacted]", [redacted], [redacted], [redacted], [redacted], [redacted], [redacted], '
-            "[redacted], [redacted], [redacted], [redacted], [redacted], and [redacted]. "
+            'Updated "[redacted]", [redacted], [redacted], [redacted], [redacted], [redacted], '
+            "[redacted], [redacted], [redacted], [redacted], [redacted], [redacted], "
+            "[redacted], [redacted], [redacted], and [redacted]. "
             "Keep https://example.com/review?next=/docs/guide, "
             "https://example.com/review?a=1;b=2&next=/docs/guide, "
             "https://example.com/share#code=[redacted], and 3/4. "
@@ -680,10 +685,10 @@ A complete first paragraph exercises publication through the combined command li
         config = spaced / "paper.config.json"
         config.write_text(json.dumps({"tex": "fixture.tex"}), encoding="utf-8")
         quoted = spaced / "Private Drafts" / "main.tex"
-        spaced_file = spaced / "Research and Development Team Project Files" / "final copy.tex"
+        spaced_file = spaced / "Research and Development Team Project Files" / "results for private client.tex"
         self.env["FAKE_SUMMARY"] = (
             f'Updated "{quoted}", {spaced_file}, '
-            "/home/example/Research and Development Team Project Files/final copy.tex, "
+            "/home/example/Research and Development Team Project Files/results for private client.tex, "
             "C:/Users/alice/paper/main.tex, and https://example.com/review?a=1;b=2&next=/docs/guide."
         )
         flush = self.queue_flush("Redact local paths")
@@ -699,7 +704,8 @@ A complete first paragraph exercises publication through the combined command li
         memory = (memory_dir / "watch_memory.md").read_text(encoding="utf-8")
         self.assertNotIn("Research and Development", memory)
         self.assertNotIn("Team Project Files", memory)
-        self.assertNotIn("final copy.tex", memory)
+        self.assertNotIn("results for private client.tex", memory)
+        self.assertNotIn("private client.tex", memory)
         self.assertNotIn("copy.tex", memory)
         self.assertNotIn("/home/example/private-paper", memory)
         self.assertNotIn(str(self.root), memory)

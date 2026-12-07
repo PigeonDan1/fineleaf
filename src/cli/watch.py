@@ -37,10 +37,10 @@ SEG_CHAR = r"(?:[^\s\"'`<>|;,)\].\\/]|(?:\.(?=[A-Za-z0-9_-])))"
 URL_CHAR = r"(?:[^\s\"'`<>|)\];,.]|[;,.](?=\S))"
 DIR_SKIP = r"(?!and/or\b|to/from\b|\d+/\d+\b)"
 DIR_WORD = r"[A-Za-z0-9_@-]+(?:\.[A-Za-z0-9_@-]+)*"
-SPACE_SKIP = r"(?!and\b|or\b|to\b|from\b|in\b|on\b|with\b|for\b|at\b|by\b)"
+EXT_WORD = r"[A-Za-z0-9._@-]*[A-Za-z0-9_-]\.[A-Za-z0-9]{1,12}"
 SPACED_FILENAME = (
-    rf"{SPACE_SKIP}[A-Za-z0-9_@-]+(?: {SPACE_SKIP}[A-Za-z0-9_@-]+)*"
-    rf" {SPACE_SKIP}[A-Za-z0-9._@-]*[A-Za-z0-9_-]\.[A-Za-z0-9]{{1,12}}"
+    rf"[A-Za-z0-9_@-]+(?: (?:(?!(?:and|or) {EXT_WORD}(?![A-Za-z0-9_-]))[A-Za-z0-9_@-]+))*"
+    rf" (?!and\b|or\b){EXT_WORD}"
 )
 PATH_DIR_SEG = rf"{SEG_CHAR}+(?: {DIR_SKIP}{DIR_WORD})*(?=[\\/])"
 PATH_ANY_SEG = rf"(?:{SPACED_FILENAME}|{PATH_DIR_SEG}|{SEG_CHAR}+)"
