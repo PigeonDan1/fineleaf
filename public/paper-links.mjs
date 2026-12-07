@@ -85,6 +85,7 @@ export function paperNavigation({body, footnotes, references, popover, highlight
       a.setAttribute('aria-expanded', 'false');
     }
     for (const block of body.children) {
+      if (block === references) continue;
       if (block.matches('h2, h3, h4')) section = (block.querySelector('.sec-num')?.textContent || block.textContent).replace(/\.$/, '');
       block.querySelectorAll('.fn-ref a, .cite-link').forEach(indexTrigger);
     }

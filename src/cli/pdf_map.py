@@ -53,6 +53,8 @@ def formula(source):
 def block_text(block):
     if block["type"] == "equation":
         return normalize(formula(block["latex"]))
+    if block["type"] == "references":
+        return "references"
     markup = block.get("html") or block.get("title") or " ".join(block.get("items", []))
     return normalize(re.sub(r"\$([^$]+)\$", lambda m: formula(m[1]), plain(markup)))
 
@@ -339,7 +341,7 @@ class TextStream:
         return selected
 
 
-def locate_text(stream, source, cursor, heading=False):
+def locate_text(stream, source, cursor, heading=False, strict_heading=False):
     text = stream.text
     if not source:
         return None
@@ -351,9 +353,12 @@ def locate_text(stream, source, cursor, heading=False):
             end_line, _ = stream.positions[candidate + len(source) - 1]
             if begin_line == end_line:
                 text_line = normalize(stream.lines[begin_line].text)
-                if text_line == source or (text_line.endswith(source) and len(text_line) - len(source) <= 6):
+                if text_line == source or (not strict_heading and text_line.endswith(source)
+                                           and len(text_line) - len(source) <= 6):
                     return candidate, candidate + len(source)
             candidate = text.find(source, candidate + 1)
+        if strict_heading:
+            return None
     if exact != -1 and (exact - cursor < 900 or len(source) >= 28):
         return exact, exact + len(source)
     if len(source) < 10:
@@ -455,8 +460,8 @@ def build_map(pdf, paper, layout="auto"):
             kind, ident = block["type"], block["id"]
             if kind == "equation":
                 continue
-            heading = kind in {"section", "subsection", "subsubsection"}
-            span = locate_text(stream, block_text(block), cursor, heading)
+            heading = kind in {"section", "subsection", "subsubsection", "references"}
+            span = locate_text(stream, block_text(block), cursor, heading, strict_heading=kind == "references")
             if span is None:
                 unmatched[ident] = "Could not align text to the PDF"
                 continue

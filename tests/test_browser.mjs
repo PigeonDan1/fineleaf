@@ -1,13 +1,18 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { promisify } from 'node:util';
 import { startServer } from '../src/adapters/node.mjs';
 import { launchChromium, serveSite, site, sitePrefix } from '../demo/browser.mjs';
 
 const demoPath = join(site, 'demo');
+const verifyDir = process.env.FINELEAF_VERIFY_DIR;
+const runFile = promisify(execFile);
+const ffmpeg = process.env.FFMPEG || '/usr/bin/ffmpeg';
 
 if (!existsSync(join(demoPath, 'paper.pdf'))) throw Error('Run npm run build:demo before the browser tests.');
 const readDemo = name => readFile(join(demoPath, name));
@@ -48,7 +53,7 @@ async function upload(origin) {
 }
 
 async function checkedPage(run, options = {}) {
-  const {viewport, invalidPasscode = false, permissions = [], locale = 'en-US'} = options;
+  const {viewport, invalidPasscode = false, permissions = [], locale = 'en-US', workflowMediaPrefix} = options;
   const context = await browser.newContext({viewport, reducedMotion:'reduce', locale, permissions});
   const page = await context.newPage();
   page.setDefaultTimeout(9000);
@@ -64,7 +69,14 @@ async function checkedPage(run, options = {}) {
     if (url && rejectedPasscode(url, 401) && /status of 401/.test(message.text())) return;
     errors.push('console ' + message.text() + ' ' + url);
   });
-  page.on('requestfailed', request => errors.push('failed ' + request.url() + ' ' + request.failure()?.errorText));
+  page.on('requestfailed', request => {
+    const url = request.url();
+    const error = request.failure()?.errorText;
+    // Switching steps or leaving the landing page can cancel an in-flight video request.
+    if (workflowMediaPrefix && url.startsWith(workflowMediaPrefix) &&
+        request.resourceType() === 'media' && error === 'net::ERR_ABORTED') return;
+    errors.push(`failed ${url} ${error}`);
+  });
   page.on('response', response => {
     if (rejectedPasscode(response.url(), response.status())) expectedUnauthorized++;
     else if (response.status() >= 400) errors.push(response.status() + ' ' + response.url());
@@ -135,22 +147,52 @@ async function checkMath(page) {
 async function checkLanding(start) {
   const workflowMedia = /^step-[1-4]\.(mp4|png)$/;
   const mediaExists = file => existsSync(join(site, 'media', file));
-  let verified = 0;
+  const workflowMediaPrefix = start + 'media/';
+  const demoLink = 'a.hero-cta[href="./demo/"]';
+  const deployLink = 'a.hero-secondary[href="#deploy-agent"]';
+  let served = 0;
   let played = 0;
-  await checkedPage(async page => {
+  async function openLanding(page) {
     const playsH264 = await page.evaluate(() => document.createElement('video')
       .canPlayType('video/mp4; codecs="avc1.640028"') !== '');
-    // The assets are optional in a fresh checkout. Some Chromium builds omit H.264.
-    await page.route(start + 'media/*', route => {
+    // The assets are generated separately. Some Chromium builds omit H.264.
+    await page.route(workflowMediaPrefix + '*', route => {
       const file = new URL(route.request().url()).pathname.split('/').pop();
       return workflowMedia.test(file) && (!mediaExists(file) || (!playsH264 && file.endsWith('.mp4')))
-        ? route.fulfill({status: 204}) : route.continue();
+        ? route.fulfill({status:204}) : route.continue();
     });
     await page.goto(start);
     await noOverflow(page);
-    await visible(page, 'a[href="./demo/"]');
-    for (const step of await page.locator('[data-video][data-poster]').all()) {
+    return playsH264;
+  }
+  await checkedPage(async page => {
+    const playsH264 = await openLanding(page);
+    assert.equal(await page.locator('body').evaluate(el => getComputedStyle(el).backgroundColor),
+      'rgb(246, 245, 241)');
+    for (const selector of [demoLink, deployLink, 'a.hero-github', '#copy-agent-prompt']) {
+      await visible(page, selector);
+    }
+    await countIs(page, '.wf-node[data-video][data-poster]', 4);
+    for (const step of await page.locator('.wf-node').all()) {
+      // Bring the button into reach first so only the workflow click can center the showcase.
+      await step.scrollIntoViewIfNeeded();
+      if (await step.getAttribute('data-step') === '3') {
+        await page.evaluate(() => {
+          const showcase = document.querySelector('#showcase-block');
+          const nav = document.querySelector('.site-nav');
+          window.scrollBy(0, showcase.getBoundingClientRect().top - nav.getBoundingClientRect().bottom - 6);
+        });
+      }
       await step.click();
+      assert.equal(await step.getAttribute('aria-selected'), 'true');
+      if (await step.getAttribute('data-step') === '3') {
+        await page.waitForFunction(() => {
+          const rect = document.querySelector('#showcase-block').getBoundingClientRect();
+          const nav = document.querySelector('.site-nav').getBoundingClientRect();
+          const centeredTop = nav.bottom + Math.max(14, (innerHeight - nav.bottom - rect.height) / 2);
+          return rect.top >= nav.bottom && Math.abs(rect.top - centeredTop) <= 6 && rect.bottom <= innerHeight;
+        });
+      }
       const video = await step.getAttribute('data-video');
       const poster = await step.getAttribute('data-poster');
       const file = video.split('/').pop();
@@ -162,43 +204,145 @@ async function checkLanding(start) {
             return player.currentSrc === url && player.readyState >= HTMLMediaElement.HAVE_ENOUGH_DATA &&
               player.loop && !player.paused;
           }, url);
+          const {videoWidth, duration} = await page.locator('#wf-video').evaluate(video => ({
+            videoWidth:video.videoWidth, duration:video.duration,
+          }));
+          assert.ok(videoWidth >= 1600 && duration >= 8.5, `${file}: ${videoWidth}px, ${duration}s`);
           played++;
         } else {
-          const response = await page.request.get(url, {headers: {Range: 'bytes=0-15'}});
+          const response = await page.request.get(url, {headers:{Range:'bytes=0-15'}});
           assert.equal(response.status(), 206);
           assert.equal(response.headers()['content-type'], 'video/mp4');
           assert.equal((await response.body()).subarray(4, 8).toString(), 'ftyp');
         }
-        verified++;
+        served++;
       }
       if (mediaExists(poster.split('/').pop())) {
-        await page.waitForFunction(async url => {
+        const dimensions = await page.evaluate(async url => {
           const image = new Image();
           image.src = url;
           await image.decode();
-          return image.naturalWidth > 0;
+          return [image.naturalWidth, image.naturalHeight];
         }, new URL(poster, start).href);
+        assert.deepEqual(dimensions, [1920, 1140]);
       }
     }
-  }, {viewport:{width:1440, height:900}});
-  console.log(`PASS static landing: 0 console errors or HTTP 404s, ${verified} workflow videos served, ${played} played`);
+    await page.locator(deployLink).click();
+    await page.waitForURL(start + '#deploy-agent');
+    await visible(page, '#deploy-card.is-highlighted');
+    await page.locator('#copy-agent-prompt').click();
+    await visible(page, '#copy-agent-prompt.is-copied');
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()),
+      await page.locator('#agent-prompt').textContent());
+
+    const githubUrl = 'https://github.com/whk-sjtu/fineleaf';
+    const githubLink = page.locator('a.hero-github');
+    assert.equal(await githubLink.getAttribute('href'), githubUrl);
+    await page.context().route(githubUrl, route => route.fulfill({status:200, body:'Fineleaf repository'}));
+    const popup = page.waitForEvent('popup');
+    await githubLink.click();
+    const github = await popup;
+    await github.waitForURL(githubUrl);
+    await github.close();
+
+    if (verifyDir) {
+      await page.locator('[data-step="1"]').click();
+      await page.evaluate(() => window.scrollTo({top:0, behavior:'instant'}));
+      await page.screenshot({path:join(verifyDir, 'landing-1440.png'), fullPage:true});
+    }
+    await page.locator(demoLink).click();
+    await page.waitForURL(start + 'demo/');
+    await visible(page, '#paper-stage');
+  }, {viewport:{width:1440, height:900}, permissions:['clipboard-read','clipboard-write'], workflowMediaPrefix});
+  await checkedPage(async page => {
+    await openLanding(page);
+    await visible(page, demoLink);
+    await visible(page, '[data-step="3"]');
+    if (verifyDir) await page.screenshot({path:join(verifyDir, 'landing-390.png'), fullPage:true});
+  }, {viewport:{width:390, height:844}, workflowMediaPrefix});
+  console.log(`PASS static landing 1440×900 and 390×844: warm paper, hero navigation, prompt copy, centered showcase, ${served} videos served, ${played} HD videos played, no horizontal overflow`);
 }
 
-async function captureMath(url, directory) {
-  await mkdir(directory, {recursive: true});
+async function checkPaperStructure(page) {
+  for (let number = 1; number <= 4; number++) {
+    const table = `#table-${number} table.academic-table`;
+    await countIs(page, table, 1);
+    await countIs(page, table + ' > thead', 1);
+    assert.ok(await page.locator(table + ' > tbody').count(), `Table ${number} must have a body.`);
+  }
+  assert.ok(await page.locator('#table-2 .partial-rule').count(), 'Table 2 must have a partial rule.');
+
+  const order = await page.evaluate(() => {
+    const refs = document.querySelector('#paper-references');
+    const appendix = document.querySelector('#sec-attention-visualizations');
+    const nav = [...document.querySelectorAll('#toc-nav a')].map(link => link.textContent.trim());
+    return {
+      paper: Boolean(refs.compareDocumentPosition(appendix) & Node.DOCUMENT_POSITION_FOLLOWING),
+      references: nav.findIndex(label => label === 'References'),
+      appendix: nav.findIndex(label => label.includes('Attention Visualizations')),
+    };
+  });
+  assert.ok(order.paper && order.references >= 0 && order.references < order.appendix, JSON.stringify(order));
+  console.log('PASS paper structure: four academic tables, Table 2 partial rule, References before Attention Visualizations in paper and TOC');
+}
+
+async function checkSeededQuotes(page) {
+  for (const id of ['d-eq-1', 'd-attn-1', 'd-fn-1', 'd-res-1']) {
+    const quote = page.locator(`.comment-card[data-comment-id="${id}"] .cc-quote`);
+    const expected = Array.from(seed.comments.find(comment => comment.id === id).quote.matchAll(/\$(.*?)\$/g),
+      match => match[1]);
+    assert.ok(expected.length, `${id} must have a math quote.`);
+    const actual = await quote.evaluate(el => {
+      const math = [...el.querySelectorAll('.katex annotation[encoding="application/x-tex"]')]
+        .map(node => node.textContent);
+      const text = el.cloneNode(true);
+      text.querySelectorAll('.katex').forEach(node => node.remove());
+      return {math, text:text.textContent, errors:el.querySelectorAll('.katex-error').length};
+    });
+    assert.deepEqual(actual.math, expected, `${id} quote math`);
+    assert.equal(actual.errors, 0, `${id} quote has a KaTeX error`);
+    assert.ok(!actual.text.includes('$'), `${id} quote has unrendered math`);
+  }
+  console.log('PASS seeded quotes: Equation (1), scaling, footnote and result render every quoted formula');
+}
+
+async function capturePaperChecks(url, directory) {
   await checkedPage(async page => {
     await page.goto(url);
     await page.locator('#toc-nav a[href="#subsubsec-3.2.1"]').click();
     await visible(page, '#eq-1 .katex');
     await visible(page, '.pdf-page:has(canvas) .pdf-highlight[data-block-id="eq-1"]');
     await page.evaluate(() => document.fonts.ready);
-    await page.screenshot({path: join(directory, 'demo-math-check.png')});
-    await page.locator('#table-1').evaluate(table => table.scrollIntoView({block: 'start'}));
-    await visible(page, '#table-1 td .katex');
-    await visible(page, '.pdf-page:has(canvas) .pdf-highlight[data-block-id="table-1"]');
-    await page.screenshot({path: join(directory, 'demo-table-math-check.png')});
-  }, {viewport:{width:1600, height:960}});
-  console.log(`Saved math verification screenshots in ${directory}`);
+    await page.screenshot({path:join(directory, 'demo-math-check.png')});
+    for (let number = 1; number <= 4; number++) {
+      const selector = `#table-${number}`;
+      await page.locator(selector).evaluate(table => table.scrollIntoView({block:'center', behavior:'instant'}));
+      await visible(page, `${selector} table.academic-table`);
+      await visible(page, `.pdf-page:has(canvas) .pdf-highlight[data-block-id="table-${number}"]`);
+      await page.screenshot({path:join(directory, `table-${number}.png`)});
+      if (number === 1) {
+        await visible(page, '#table-1 td .katex');
+        await page.screenshot({path:join(directory, 'demo-table-math-check.png')});
+      }
+    }
+    await page.locator('#sec-attention-visualizations').evaluate(el =>
+      el.scrollIntoView({block:'center', behavior:'instant'}));
+    await page.locator('#toc-nav a[href="#sec-attention-visualizations"]').scrollIntoViewIfNeeded();
+    assert.ok(await page.locator('#paper-references .ref-item').evaluateAll(items =>
+      items.some(item => {
+        const pane = document.querySelector('#paper-stage').getBoundingClientRect();
+        const {top, bottom} = item.getBoundingClientRect();
+        return top >= pane.top && bottom <= pane.bottom;
+      })), 'The order screenshot must show reference entries above the appendix.');
+    await page.screenshot({path:join(directory, 'order-refs-appendix.png')});
+  }, {viewport:{width:1600, height:1040}});
+  for (let number = 1; number <= 4; number++) {
+    await runFile(ffmpeg, [
+      '-hide_banner', '-loglevel', 'error', '-y', '-ss', '5.0', '-i', join(site, 'media', `step-${number}.mp4`),
+      '-frames:v', '1', '-threads', '1', join(directory, `clip-${number}-frame.png`),
+    ]);
+  }
+  console.log(`Saved paper, landing and clip verification screenshots in ${directory}`);
 }
 
 async function noOverflow(page, selectors = []) {
@@ -257,6 +401,22 @@ const footnoteCall = '#call-fn-4';
 const paperRoute = '**/api/paper';
 
 try {
+  if (verifyDir) await mkdir(verifyDir, {recursive:true});
+  assert.equal(seed.comments.length, 5);
+  const seededAccepted = seed.comments.filter(comment => comment.status === 'accepted');
+  assert.equal(seededAccepted.length, 1);
+  const [abstract] = seededAccepted;
+  assert.equal(abstract.id, 'd-abs-1');
+  assert.equal(abstract.acceptedSource, 'r-abs-opt1');
+  assert.deepEqual(abstract.replies.map(reply => [reply.id, reply.author.name]), [
+    ['r-abs-pushback', 'Alice'], ['r-abs-opt1', 'Codex'], ['r-abs-opt2', 'Codex'],
+  ]);
+  for (const [index, reply] of abstract.replies.slice(1).entries()) {
+    assert.equal(reply.author.type, 'ai');
+    assert.ok(reply.text.startsWith(`Option ${index + 1} `));
+    assert.ok(reply.suggestion);
+  }
+
   const none = await live('none', {FINELEAF_DEFAULT_LANG:'zh-CN'});
   try {
     const origin = address(none);
@@ -391,7 +551,10 @@ try {
       await visible(page, '#pdf-pages canvas');
       await visible(page, '#pdf-pages .pdf-highlight');
       await countIs(page, '.comment-card', seed.comments.length);
-      await countIs(page, accepted, 2);
+      await countIs(page, accepted, 1);
+      await visible(page, accepted + '[data-comment-id="d-abs-1"]');
+      await countIs(page, '.comment-card[data-comment-id="d-abs-1"] .reply-item', 3);
+      await visible(page, '.comment-card[data-comment-id="d-abs-1"].is-accepted');
       await countIs(page, '#collaborators .collaborator', 2);
       const anchored = await page.evaluate(() => {
         const state = JSON.parse(localStorage.getItem('fineleaf_demo_state_v1'));
@@ -400,17 +563,32 @@ try {
       });
       assert.deepEqual(anchored, []);
       await checkMath(page);
+      await checkPaperStructure(page);
+      await checkSeededQuotes(page);
       await page.locator('.comment-card[data-comment-id="d-fn-1"] .cc-title').click();
       await visible(page, '#paper-popover [data-comment-id="d-fn-1"].is-active');
       await page.keyboard.press('Escape');
 
-      const intro = page.locator('.comment-card[data-comment-id="d-intro-1"]');
-      await intro.locator('.cc-title').click();
-      await intro.getByRole('button', {name:'Undo', exact:true}).click();
-      await countIs(page, accepted, 1);
-      await page.waitForFunction(() => !document.querySelector('.comment-card[aria-busy="true"]'));
-      await intro.getByRole('button', {name:'Accept & Preview'}).click();
+      const equation = page.locator('.comment-card[data-comment-id="d-eq-1"]');
+      const equationBody = page.locator('#eq-1 .paper-eq-body');
+      await equation.locator('.cc-title').click();
+      const original = await equationBody.innerHTML();
+      const proposal = equation.locator('[data-accept-source="r-eq-1"]');
+      assert.equal((await proposal.innerText()).trim(), 'Accept & Preview');
+      await proposal.click();
       await countIs(page, accepted, 2);
+      await visible(page, '#eq-1 .paper-eq-body.ann-accepted .katex-display');
+      await textIs(page, '#eq-1 .paper-eq-num', '(1)');
+      if (verifyDir) {
+        await page.locator('#eq-1').scrollIntoViewIfNeeded();
+        await visible(page, '.pdf-page:has(canvas) .pdf-highlight[data-block-id="eq-1"]');
+        await page.screenshot({path:join(verifyDir, 'display-eq-accepted.png')});
+      }
+      await equation.getByRole('button', {name:'Undo', exact:true}).click();
+      await countIs(page, accepted, 1);
+      await countIs(page, '#eq-1 .paper-eq-body.ann-accepted', 0);
+      await textIs(page, '#eq-1 .paper-eq-num', '(1)');
+      assert.equal(await equationBody.innerHTML(), original);
       await page.waitForFunction(() => !document.querySelector('.comment-card[aria-busy="true"]'));
 
       await postNote(page, plainBlock, plainPhrase, 'Static selection');
@@ -429,17 +607,17 @@ try {
       await textIs(page, '#btn-toggle-notes', 'Notes');
       await page.locator('#demo-reset-btn').click();
       await textIs(page, '#toast', 'Demo restored');
-      await countIs(page, '.comment-card', 7);
-      await countIs(page, accepted, 2);
+      await countIs(page, '.comment-card', 5);
+      await countIs(page, accepted, 1);
       const state = await page.evaluate(() => JSON.parse(localStorage.getItem('fineleaf_demo_state_v1')));
       assert.deepEqual(state.comments, seed.comments);
       assert.deepEqual(state.history, seed.history || []);
       assert.equal(state.version, seed.version);
       await noOverflow(page, workspace);
     }, {viewport:{width:1440, height:900}, permissions:['clipboard-read','clipboard-write'], locale:'zh-CN'});
-    console.log('PASS static /fineleaf/demo/ 1440×900: 4 panes, canvas and highlights, 7 anchored threads, 2 accepted previews, footnote, persistence, export, reset');
+    console.log('PASS static /fineleaf/demo/ 1440×900: 4 panes, canvas and highlights, 5 anchored threads, 1 seeded acceptance, display equation accept and undo, footnote, persistence, export, reset');
 
-    if (process.env.FINELEAF_VERIFY_DIR) await captureMath(start + 'demo/', process.env.FINELEAF_VERIFY_DIR);
+    if (verifyDir) await capturePaperChecks(start + 'demo/', verifyDir);
 
     for (const [width, height] of [[1280,800], [1024,768], [390,844]]) {
       await checkedPage(async page => {

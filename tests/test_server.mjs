@@ -6,10 +6,20 @@ import { openDatabase } from '../src/adapters/sqlite.mjs';
 import { createApp } from '../src/core/app.mjs';
 import { sha256 } from '../src/core/http.mjs';
 import { paperBlocks, plain } from '../src/core/paper.mjs';
+import { describe } from '../src/core/anchors.mjs';
 
 test('inline math markup preserves source text for anchors', () => {
   assert.equal(plain('For <span class="math-inline" data-latex="x&#x27; &lt; y">$x&#x27; &lt; y$</span>.'),
     "For $x' < y$.");
+});
+
+test('anchor quotes preserve inline math and keep prose fallback snippets', () => {
+  const quote = 'For $x < y$, compare $z^2$.';
+  const anchor = describe('Before. ' + quote + ' After.', 8, 8 + quote.length);
+  assert.equal(anchor.quote, quote);
+  assert.equal(anchor.anchorExact, quote);
+  assert.equal(anchor.anchorStart, 'For , compare .');
+  assert.equal(anchor.anchorEnd, anchor.anchorStart);
 });
 
 const paper = {
@@ -274,9 +284,17 @@ test('Generic document blocks validate and the public and server anchor code is 
     { id: 'list', type: 'itemize', items: ['first', 'second'], ordered: true },
     { id: 'image', type: 'figure', src: 'figures/example.svg', width: 100, height: 60,
       caption: 'An SVG', number: 'IV', images: [{ src: 'figures/other.webp' }] },
-    { id: 'table', type: 'table', number: 'I', caption: 'Summary', html: '<table></table>', note: 'A note' },
-  ], references: undefined };
-  assert.equal(paperBlocks(doc).length, 5);
+    { id: 'table', type: 'table', number: 'I', caption: 'Summary', note: 'A note',
+      html: '<table class="academic-table"><colgroup span="2"></colgroup><thead><tr>' +
+        '<th class="partial-rule" colspan="2" scope="colgroup">Metrics</th></tr></thead>' +
+        '<tbody><tr><th scope="row">A</th><td>1</td></tr></tbody>' +
+        '<tbody><tr class="group-divider"><th scope="row">B</th><td>2</td></tr></tbody></table>' },
+    { id: 'references', type: 'references', anchor: 'references', section: '', subsection: '' },
+    { id: 'appendix', type: 'section', title: 'Appendix', plain_title: 'Appendix', number: '', anchor: 'appendix' },
+  ], references: [{ num: 1, key: 'example', text: 'A reference.' }] };
+  const blocks = paperBlocks(doc);
+  assert.equal(blocks.length, 7);
+  assert.deepEqual(blocks.slice(4, 6), [{ id: 'references', text: 'References' }, { id: 'appendix', text: 'Appendix' }]);
   assert.throws(() => paperBlocks({ ...doc, blocks: [{ id: 'bad', type: 'paragraph', html: '<img src=x>' }] }));
   assert.deepEqual(await readFile(new URL('../src/core/anchors.mjs', import.meta.url)),
     await readFile(new URL('../public/anchors.mjs', import.meta.url)));

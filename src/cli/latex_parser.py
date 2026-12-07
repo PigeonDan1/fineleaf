@@ -29,8 +29,9 @@ DROP = {"label": 1, "hspace": 1, "vspace": 1, "rule": 2, "marginpar": 1, "color"
         "footnotemark": 0, "index": 1, "citeindex": 1, "smallskip": 0, "medskip": 0,
         "bigskip": 0, "noindent": 0, "centering": 0, "maketitle": 0, "newpage": 0,
         "clearpage": 0, "pagebreak": 0, "boldmath": 0, "unboldmath": 0, "and": 0,
-        "small": 0, "large": 0, "Large": 0, "normalsize": 0, "footnotesize": 0,
-        "bf": 0, "it": 0, "em": 0, "rm": 0, "sf": 0, "tt": 0}
+        "tiny": 0, "scriptsize": 0, "small": 0, "large": 0, "Large": 0,
+        "LARGE": 0, "huge": 0, "Huge": 0, "normalsize": 0, "footnotesize": 0,
+        "bf": 0, "bfseries": 0, "it": 0, "em": 0, "rm": 0, "sf": 0, "tt": 0}
 ACCENTS = {"'": "\u0301", "\x60": "\u0300", '"': "\u0308", "^": "\u0302", "~": "\u0303",
            "=": "\u0304", ".": "\u0307", "c": "\u0327", "v": "\u030c", "u": "\u0306",
            "H": "\u030b", "r": "\u030a", "k": "\u0328", "d": "\u0323", "b": "\u0331"}
@@ -127,6 +128,68 @@ def top_split(source, delimiter):
                 depth += 1 if char == "{" else -1
             pos += 1
     return [*parts, source[start:]]
+
+
+TABLE_ALIGNMENT = dict.fromkeys("lpmbX", "text") | dict.fromkeys("rS", "metric") | {"c": "center"}
+TABLE_RULE = re.compile(r"\\(toprule|midrule|bottomrule|hline|specialrule|cmidrule|cline|addlinespace|rule|vspace)\b\*?")
+
+
+def table_columns(spec):
+    columns, pos = [], 0
+    while pos < len(spec):
+        token = spec[pos]
+        pos += 1
+        if token in "*pmb@!><{":
+            value, pos = group(spec, pos - (token == "{"))
+            if token == "*":
+                repeated, pos = group(spec, pos)
+                if value and repeated and re.fullmatch(r"\s*[0-9]{1,3}\s*", value):
+                    columns.extend(table_columns(repeated) * min(int(value), 100))
+        elif token == "S":
+            _, pos = group(spec, pos, "[", "]")
+        if token in TABLE_ALIGNMENT:
+            columns.append(TABLE_ALIGNMENT[token])
+    return columns
+
+
+@dataclass
+class TableCell:
+    start: int
+    colspan: int
+    rowspan: int
+    alignment: str
+    html: str
+    indented: bool
+    partial_rule: bool = False
+
+
+def table_cell_source(source):
+    width = height = 1
+    alignment = None
+    while source := source.strip():
+        if source.startswith("{"):
+            value, end = group(source, 0)
+            if end == len(source):
+                source = value
+                continue
+        match = re.match(r"\\(multicolumn|multirow)\b", source)
+        if not match:
+            break
+        args, end = [], match.end()
+        for _ in range(3):
+            _, arg, end = arguments(source, end, 1)
+            args.extend(arg)
+        if len(args) != 3:
+            break
+        count, spec, value = args
+        if re.fullmatch(r"\s*[0-9]{1,3}\s*", count) and 0 < int(count) <= 100:
+            if match[1] == "multicolumn":
+                width = int(count)
+                alignment = next(iter(table_columns(spec)), None)
+            else:
+                height = int(count)
+        source = value + source[end:]
+    return source, width, height, alignment
 
 
 def split_paragraphs(source):
@@ -306,7 +369,7 @@ class Block:
 
 
 EVENTS = re.compile(
-    r"\\(section|subsection|subsubsection|paragraph|keywords|appendix|begin)(\*)?(?![A-Za-z@])|"
+    r"\\(section|subsection|subsubsection|paragraph|keywords|appendix|bibliography|printbibliography|begin)(\*)?(?![A-Za-z@])|"
     r"\\\[|(?<!\\)\$\$"
 )
 
@@ -325,6 +388,11 @@ def block_events(source):
             block, end = Block("equation", source[search:end], options=(True, "displaymath")), end + len(close)
         elif command == "appendix":
             block, end = Block("appendix", ""), search
+        elif command in {"bibliography", "printbibliography"}:
+            _, args, end = arguments(source, search, int(command == "bibliography"))
+            if command == "bibliography" and not args:
+                continue
+            block = Block("references", "")
         else:
             _, args, start = arguments(source, search, 1)
             if not args:
@@ -340,6 +408,8 @@ def block_events(source):
                 raw, end = environment(source, text, start)
                 if kind in MATH_ENVS:
                     block = Block("equation", raw, options=(text.endswith("*") or kind == "displaymath", kind))
+                elif kind == "thebibliography":
+                    block = Block("references", "")
                 else:
                     block = Block({"IEEEkeywords": "keywords", "enumerate": "itemize"}.get(kind, kind),
                                   raw, options=(kind == "enumerate",))
@@ -461,6 +531,9 @@ class Parser:
             output.append(source[pos:match.start()])
             name = match[1]
             pos = match.end()
+            if name in {"boldmath", "unboldmath"}:
+                pos = skip_space(source, pos)
+                continue
             if name in self.math_macros:
                 replacement = self.math_macros[name]
                 arity = int("#1" in replacement)
@@ -800,46 +873,98 @@ class Parser:
         if not match:
             return ""
         name = match[1]
-        _, specs, start = arguments(raw, match.end(), 1 if name == "tabular" else 2)
-        if not specs:
+        count = 1 if name == "tabular" else 2
+        specs, start = [], match.end()
+        for _ in range(count):
+            _, args, start = arguments(raw, start, 1)
+            specs.extend(args)
+        if len(specs) != count:
             return ""
+        columns = table_columns(specs[-1])
         inner, _ = environment(raw, name, start)
-        inner = re.sub(r"\\(?:toprule|bottomrule|midrule|hline|addlinespace)\b(?:\[[^]]*\])?", "", inner)
-        inner = re.sub(r"\\(?:cmidrule|cline)\b(?:\[[^]]*\])?(?:\([^)]*\))?\s*\{[^}]*\}", "", inner)
-        inner = re.sub(r"\\specialrule\b(?:\s*\{[^}]*\}){3}", "", inner)
         rows, occupied = [], {}
+        header_rows = None
+        pending = set()
         for source in top_split(inner, r"\\"):
-            if not source.strip():
+            source = source.strip()
+            while match := TABLE_RULE.match(source):
+                rule, pos = match[1], match.end()
+                _, pos = group(source, pos, "[", "]")
+                if rule in {"cmidrule", "cline"}:
+                    _, pos = group(source, pos, "(", ")")
+                    span, pos = group(source, pos)
+                    if rows and (interval := re.fullmatch(r"\s*([0-9]+)\s*-\s*([0-9]+)\s*", span or "")):
+                        first, last = map(int, interval.groups())
+                        for cell in rows[-1][1]:
+                            if first <= cell.start + 1 and cell.start + cell.colspan <= last:
+                                cell.partial_rule = True
+                elif rule in {"specialrule", "rule", "vspace"}:
+                    _, _, pos = arguments(source, pos, {"specialrule": 3, "rule": 2, "vspace": 1}[rule])
+                if rows and rule in {"midrule", "hline", "specialrule"}:
+                    pending.add("group-divider")
+                elif rows and rule == "addlinespace":
+                    pending.add("spaced-row")
+                source = source[pos:].lstrip()
+            if not source:
                 continue
+            if "group-divider" in pending and header_rows is None:
+                header_rows = len(rows)
+                pending.remove("group-divider")
             cells, column = [], 0
             for value in top_split(source, "&"):
-                value = re.sub(r"\\rule\b(?:\[[^]]*\])?(?:\s*\{[^}]*\}){2}", "", value).strip()
-                if occupied.get(column, 0) > len(rows):
+                value, width, height, align = table_cell_source(value)
+                if not value and occupied.get(column, 0) > len(rows):
+                    column += width
+                    continue
+                while any(occupied.get(i, 0) > len(rows) for i in range(column, column + width)):
                     column += 1
-                    if not value:
-                        continue
-                    while occupied.get(column, 0) > len(rows):
-                        column += 1
-                spans = {}
-                while size := re.match(r"\\(multicolumn|multirow)\b", value.strip()):
-                    value = value.strip()
-                    _, args, end = arguments(value, size.end(), 3)
-                    if len(args) != 3:
-                        break
-                    n = args[0].strip()
-                    if re.fullmatch(r"[0-9]{1,3}", n) and 0 < int(n) <= 100:
-                        spans["colspan" if size[1] == "multicolumn" else "rowspan"] = int(n)
-                    value = args[2] + value[end:]
-                width, height = spans.get("colspan", 1), spans.get("rowspan", 1)
+                align = align or (columns[column] if column < len(columns) else "text")
+                cells.append(TableCell(column, width, height, align, self.inline(value),
+                                       bool(re.match(r"\\hspace\b", value))))
                 if height > 1:
                     occupied.update({i: len(rows) + height for i in range(column, column + width)})
                 column += width
-                attributes = "".join(f' {key}="{n}"' for key, n in spans.items())
-                tag = "th" if not rows else "td"
-                cells.append(f"<{tag}{attributes}>{self.inline(value)}</{tag}>")
-            if cells:
-                rows.append("<tr>" + "".join(cells) + "</tr>")
-        return "<table><tbody>" + "".join(rows) + "</tbody></table>"
+            rows.append((pending, cells))
+            pending = set()
+
+        if header_rows is None:
+            header_rows = int(len(rows) > 1)
+        parts = ['<table class="academic-table">']
+        if rows and any(cell.colspan > 1 for cell in rows[0][1]):
+            parts.extend(f'<colgroup span="{cell.colspan}"></colgroup>' for cell in rows[0][1])
+        parts.append("<thead>" if header_rows else "<tbody>")
+        for i, (classes, cells) in enumerate(rows):
+            header = i < header_rows
+            if i == header_rows and header_rows:
+                parts.append("</thead><tbody>")
+            elif i > header_rows and "group-divider" in classes:
+                parts.append("</tbody><tbody>")
+            row_classes = f' class="{" ".join(sorted(classes))}"' if classes and not header else ""
+            parts.append(f"<tr{row_classes}>")
+            for cell in cells:
+                scope = None
+                styles = [cell.alignment]
+                if cell.partial_rule:
+                    styles.append("partial-rule")
+                if header:
+                    scope = "colgroup" if cell.colspan > 1 else "col"
+                elif cell.start == 0:
+                    if cell.html:
+                        scope = "rowgroup" if cell.rowspan > 1 else "row"
+                    if cell.indented:
+                        styles.append("indented-label")
+                attrs = [f'class="{" ".join(styles)}"']
+                if scope:
+                    attrs.append(f'scope="{scope}"')
+                if cell.rowspan > 1:
+                    attrs.append(f'rowspan="{cell.rowspan}"')
+                if cell.colspan > 1:
+                    attrs.append(f'colspan="{cell.colspan}"')
+                tag = "th" if scope else "td"
+                parts.append(f'<{tag} {" ".join(attrs)}>{cell.html}</{tag}>')
+            parts.append("</tr>")
+        parts.append("</tbody></table>")
+        return "".join(parts)
 
     def parse(self):
         events = list(block_events(self.body))
@@ -847,6 +972,9 @@ class Parser:
         metadata = self.metadata()
         output, section, subsection, pending = [], "", "", ""
         paragraph_number = Counter()
+        references_block = {"id": "references", "type": "references", "anchor": "references",
+                            "section": "", "subsection": ""}
+        has_references_block = False
 
         def append_prose(cooked):
             prefix = subsection or section or "front"
@@ -866,14 +994,19 @@ class Parser:
         for block in events:
             kind, raw = block.kind, block.raw
             if kind == "prose":
-                raw = re.sub(r"\\(?:bibliography|bibliographystyle|addbibresource|markboth|thispagestyle)"
-                             r"(?:\s*\{[^{}]*\}){1,2}|\\(?:begingroup|endgroup|printbibliography)\b", "", raw)
+                raw = re.sub(r"\\(?:bibliographystyle|addbibresource|markboth|thispagestyle)"
+                             r"(?:\s*\{[^{}]*\}){1,2}|\\(?:begingroup|endgroup)\b", "", raw)
                 prose(raw)
                 continue
             if pending:
                 append_prose(pending)
                 pending = ""
-            if kind in {"thebibliography", "appendix"}:
+            if kind == "references":
+                if not has_references_block:
+                    output.append(references_block)
+                    has_references_block = True
+                continue
+            if kind == "appendix":
                 continue
             if kind == "paragraph":
                 pending = "<strong>" + self.inline(raw) + "</strong>"
@@ -927,6 +1060,8 @@ class Parser:
             output.append({"id": block.id, "type": kind, "section": section, "subsection": subsection, **fields})
         if pending:
             append_prose(pending)
+        if self.references and not has_references_block:
+            output.append(references_block)
         for reference in self.references.values():
             reference["text"] = plain(self.inline(reference["text"]))
         return {

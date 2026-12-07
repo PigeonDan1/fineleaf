@@ -8,31 +8,55 @@
       "subsection": "Abstract",
       "category": "Clarity",
       "severity": "medium",
-      "title": "Tighten WMT En-Fr claim and quantify training fraction",
-      "comment": "Can we make the training-cost comparison concrete rather than saying \"a small fraction\"? Also check whether \"establishes\" should say \"sets\".",
-      "suggestion": "",
-      "status": "open",
-      "acceptedSource": null,
-      "acceptedBy": null,
-      "acceptedAt": null,
+      "title": "Quantify En-Fr training cost against Table 2",
+      "comment": "Table 2 lists $2.3\\times 10^{19}$ FLOPs for Transformer (big) versus $\\ge 1.0\\times 10^{20}$ for prior single models—less than one quarter of prior training cost.",
+      "suggestion": "On the WMT 2014 English-to-French translation task, our model achieves a single-model state-of-the-art BLEU score of 41.8 after training for 3.5 days on eight GPUs, under $1/4$ of the training cost of prior models.",
+      "status": "accepted",
+      "acceptedSource": "r-abs-opt1",
+      "acceptedBy": "Alice",
+      "acceptedAt": "2026-12-06T10:19:00Z",
       "author": {
-        "type": "user",
-        "name": "Alice"
+        "type": "ai",
+        "name": "Codex",
+        "model": "gpt-6.2-sol"
       },
-      "createdAt": "2026-12-06T10:15:00Z",
-      "updatedAt": "2026-12-06T10:18:30Z",
+      "createdAt": "2026-12-06T10:12:00Z",
+      "updatedAt": "2026-12-06T10:19:00Z",
       "replies": [
         {
-          "id": "r-abs-1",
+          "id": "r-abs-pushback",
+          "author": {
+            "type": "user",
+            "name": "Alice"
+          },
+          "text": "Good context, though $1/4$ reads a little telegraphic in the abstract. Can you give two options—one spelling out the bound smoothly in prose and one keeping it qualitative?",
+          "suggestion": "",
+          "createdAt": "2026-12-06T10:14:30Z",
+          "updatedAt": "2026-12-06T10:14:30Z"
+        },
+        {
+          "id": "r-abs-opt1",
           "author": {
             "type": "ai",
             "name": "Codex",
             "model": "gpt-6.2-sol"
           },
-          "text": "Looking at Table 2, $2.3\\times 10^{19}$ FLOPs is under one quarter of the lowest prior En-Fr baseline ($1.0\\times 10^{20}$ FLOPs). Replacing \"a small fraction\" with \"less than one quarter\" aligns the abstract with Section 6.1.",
-          "suggestion": "On the WMT 2014 English-to-French translation task, our model achieves a single-model state-of-the-art BLEU score of 41.8 after 3.5 days of training on eight GPUs—less than one quarter of the training cost of the best prior models.",
-          "createdAt": "2026-12-06T10:18:30Z",
-          "updatedAt": "2026-12-06T10:18:30Z"
+          "text": "Option 1 — explicit ratio anchored to Table 2 in readable prose:",
+          "suggestion": "On the WMT 2014 English-to-French translation task, our model achieves a single-model state-of-the-art BLEU score of 41.8 after training for 3.5 days on eight GPUs—less than one quarter of the training cost of the best prior models.",
+          "createdAt": "2026-12-06T10:16:00Z",
+          "updatedAt": "2026-12-06T10:16:00Z"
+        },
+        {
+          "id": "r-abs-opt2",
+          "author": {
+            "type": "ai",
+            "name": "Codex",
+            "model": "gpt-6.2-sol"
+          },
+          "text": "Option 2 — conservative wording without citing the numerical bound:",
+          "suggestion": "On the WMT 2014 English-to-French translation task, our model achieves a single-model state-of-the-art BLEU score of 41.8 after training for 3.5 days on eight GPUs, far below the training cost of prior literature models.",
+          "createdAt": "2026-12-06T10:16:30Z",
+          "updatedAt": "2026-12-06T10:16:30Z"
         }
       ],
       "anchorExact": "On the WMT 2014 English-to-French translation task, our model establishes a new single-model state-of-the-art BLEU score of 41.8 after training for 3.5 days on eight GPUs, a small fraction of the training costs of the best models from the literature.",
@@ -45,111 +69,14 @@
       "anchorStatus": "anchored"
     },
     {
-      "id": "d-intro-1",
-      "blockId": "p-sec-1-2",
-      "section": "1",
-      "subsection": "1",
-      "category": "Conciseness",
-      "severity": "minor",
-      "title": "Trim nested clauses for sharper pacing",
-      "comment": "Tighten the sequential-bottleneck sentence in paragraph 2 so the contrast with self-attention lands faster.",
-      "suggestion": "This sequential dependency precludes parallelization within training examples, a bottleneck that becomes critical for long sequences as memory limits batching across examples.",
-      "status": "accepted",
-      "acceptedSource": "root",
-      "acceptedBy": "Bob",
-      "acceptedAt": "2026-12-06T10:25:00Z",
-      "author": {
-        "type": "ai",
-        "name": "Reviewer Agent",
-        "model": ""
-      },
-      "createdAt": "2026-12-06T10:20:00Z",
-      "updatedAt": "2026-12-06T10:25:00Z",
-      "replies": [
-        {
-          "id": "r-intro-1",
-          "author": {
-            "type": "user",
-            "name": "Bob"
-          },
-          "text": "Cleaner rhythm—accepted for the next LaTeX pass.",
-          "suggestion": "",
-          "createdAt": "2026-12-06T10:25:00Z",
-          "updatedAt": "2026-12-06T10:25:00Z"
-        }
-      ],
-      "anchorExact": "This inherently sequential nature precludes parallelization within training examples, which becomes critical at longer sequence lengths, as memory constraints limit batching across examples.",
-      "anchorStart": "This inherently sequential nature precludes parallelization within training exam",
-      "anchorEnd": "ngths, as memory constraints limit batching across examples.",
-      "prefix": "state $h_{t-1}$ and the input for position $t$. ",
-      "suffix": " Recent work has achieved significant improvemen",
-      "anchorOffset": 295,
-      "quote": "This inherently sequential nature precludes parallelization within training examples, which becomes critical at longer sequence lengths, as memory constraints limit batching across examples.",
-      "anchorStatus": "anchored"
-    },
-    {
-      "id": "d-fig-1",
-      "blockId": "figure-1",
+      "id": "d-eq-1",
+      "blockId": "eq-1",
       "section": "3",
-      "subsection": "3",
-      "category": "Caption",
-      "severity": "minor",
-      "title": "Make Figure 1 caption self-contained",
-      "comment": "Should the caption briefly identify the left encoder stack and right decoder stack so readers can parse Figure 1 standalone?",
-      "suggestion": "",
-      "status": "open",
-      "acceptedSource": null,
-      "acceptedBy": null,
-      "acceptedAt": null,
-      "author": {
-        "type": "user",
-        "name": "Alice"
-      },
-      "createdAt": "2026-12-06T10:30:00Z",
-      "updatedAt": "2026-12-06T10:34:00Z",
-      "replies": [
-        {
-          "id": "r-fig-1",
-          "author": {
-            "type": "ai",
-            "name": "Claude",
-            "model": ""
-          },
-          "text": "Yes—naming the encoder (left) and decoder (right) directly in the caption matches Section 3 prose and helps skimmers.",
-          "suggestion": "The Transformer model architecture, showing the $N$-layer encoder stack (left) and masked decoder stack (right) connected by multi-head attention.",
-          "createdAt": "2026-12-06T10:32:00Z",
-          "updatedAt": "2026-12-06T10:32:00Z"
-        },
-        {
-          "id": "r-fig-2",
-          "author": {
-            "type": "user",
-            "name": "Bob"
-          },
-          "text": "Looks good—let us also mention positional encodings or keep it brief as proposed here.",
-          "suggestion": "",
-          "createdAt": "2026-12-06T10:34:00Z",
-          "updatedAt": "2026-12-06T10:34:00Z"
-        }
-      ],
-      "anchorExact": "The Transformer - model architecture.",
-      "anchorStart": "The Transformer - model architecture.",
-      "anchorEnd": "The Transformer - model architecture.",
-      "prefix": "Fig. 1. ",
-      "suffix": "",
-      "anchorOffset": 8,
-      "quote": "The Transformer - model architecture.",
-      "anchorStatus": "anchored"
-    },
-    {
-      "id": "d-attn-1",
-      "blockId": "p-subsubsec-3.2.1-4",
-      "section": "3.2",
       "subsection": "3.2.1",
-      "category": "Notation & Clarity",
-      "severity": "medium",
-      "title": "Tie scaling factor directly to unit-variance intuition",
-      "comment": "Can we state the variance motivation right in the sentence rather than keeping it only inside the footnote?",
+      "category": "Notation & Typography",
+      "severity": "minor",
+      "title": "Autosize softmax delimiters and normalize transpose notation",
+      "comment": "Fixed parentheses around $\\frac{QK^T}{\\sqrt{d_k}}$ look undersized relative to the stacked fraction. Should we switch to upright $\\operatorname{softmax}$ with auto-sized delimiters and $K^\\top$?",
       "suggestion": "",
       "status": "open",
       "acceptedSource": null,
@@ -159,7 +86,50 @@
         "type": "user",
         "name": "Bob"
       },
-      "createdAt": "2026-12-06T10:40:00Z",
+      "createdAt": "2026-12-06T10:28:00Z",
+      "updatedAt": "2026-12-06T10:30:00Z",
+      "replies": [
+        {
+          "id": "r-eq-1",
+          "author": {
+            "type": "ai",
+            "name": "Claude",
+            "model": ""
+          },
+          "text": "Switched to upright $\\operatorname{softmax}$ with auto-sized parentheses and $K^\\top$ so the fraction sits cleanly inside the delimiters.",
+          "suggestion": "$$\\mathrm{Attention}(Q, K, V) = \\operatorname{softmax}\\!\\left(\\frac{QK^\\top}{\\sqrt{d_k}}\\right)V$$",
+          "createdAt": "2026-12-06T10:30:00Z",
+          "updatedAt": "2026-12-06T10:30:00Z"
+        }
+      ],
+      "anchorExact": "$\\mathrm{Attention}(Q, K, V) = \\mathrm{softmax}(\\frac{QK^T}{\\sqrt{d_k}})V$",
+      "anchorStart": "$\\mathrm{Attention}(Q, K, V) = \\mathrm{softmax}(\\frac{QK^T}{\\sqrt{d_k}})V$",
+      "anchorEnd": "tion}(Q, K, V) = \\mathrm{softmax}(\\frac{QK^T}{\\sqrt{d_k}})V$",
+      "prefix": "",
+      "suffix": " (1)",
+      "anchorOffset": 0,
+      "quote": "$\\mathrm{Attention}(Q, K, V) = \\mathrm{softmax}(\\frac{QK^T}{\\sqrt{d_k}})V$",
+      "anchorStatus": "anchored"
+    },
+    {
+      "id": "d-attn-1",
+      "blockId": "p-subsubsec-3.2.1-4",
+      "section": "3",
+      "subsection": "3.2.1",
+      "category": "Notation & Clarity",
+      "severity": "medium",
+      "title": "Tie scaling factor directly to unit-variance intuition",
+      "comment": "Can we state why $\\frac{1}{\\sqrt{d_k}}$ fixes the magnitude growth right in this sentence rather than leaving $d_k$ variance scaling solely to Footnote 4?",
+      "suggestion": "",
+      "status": "open",
+      "acceptedSource": null,
+      "acceptedBy": null,
+      "acceptedAt": null,
+      "author": {
+        "type": "user",
+        "name": "Bob"
+      },
+      "createdAt": "2026-12-06T10:36:00Z",
       "updatedAt": "2026-12-06T10:42:00Z",
       "replies": [
         {
@@ -169,8 +139,31 @@
             "name": "Gemini",
             "model": ""
           },
-          "text": "Added a short clause summarizing that scaling by $\\frac{1}{\\sqrt{d_k}}$ preserves unit variance before the softmax.",
-          "suggestion": "To counteract this effect and maintain unit variance across dot products, we scale them by $\\frac{1}{\\sqrt{d_k}}$.",
+          "text": "Added an explicit clause referencing unit variance alongside $\\operatorname{Var}(q \\cdot k) = d_k$:",
+          "suggestion": "To counteract this effect and preserve unit variance when $\\operatorname{Var}(q \\cdot k) = d_k$, we scale the dot products by $\\frac{1}{\\sqrt{d_k}}$.",
+          "createdAt": "2026-12-06T10:38:00Z",
+          "updatedAt": "2026-12-06T10:38:00Z"
+        },
+        {
+          "id": "r-attn-2",
+          "author": {
+            "type": "user",
+            "name": "Bob"
+          },
+          "text": "A bit verbose for Section 3.2.1—keep the notation minimal with $d_k$ and $\\frac{1}{\\sqrt{d_k}}$.",
+          "suggestion": "",
+          "createdAt": "2026-12-06T10:40:00Z",
+          "updatedAt": "2026-12-06T10:40:00Z"
+        },
+        {
+          "id": "r-attn-3",
+          "author": {
+            "type": "ai",
+            "name": "Gemini",
+            "model": ""
+          },
+          "text": "Tightened to a concise clause linking variance growth in $d_k$ directly to the $\\frac{1}{\\sqrt{d_k}}$ factor:",
+          "suggestion": "To counteract this variance growth with $d_k$, we scale the dot products by $\\frac{1}{\\sqrt{d_k}}$.",
           "createdAt": "2026-12-06T10:42:00Z",
           "updatedAt": "2026-12-06T10:42:00Z"
         }
@@ -181,18 +174,18 @@
       "prefix": "gions where it has extremely small gradients 4. ",
       "suffix": "",
       "anchorOffset": 340,
-      "quote": "To counteract this effect, we scale the dot products by .",
+      "quote": "To counteract this effect, we scale the dot products by $\\frac{1}{\\sqrt{d_k}}$.",
       "anchorStatus": "anchored"
     },
     {
       "id": "d-fn-1",
       "blockId": "fn-4",
-      "section": "3.2",
+      "section": "3",
       "subsection": "3.2.1",
       "category": "Notation",
       "severity": "minor",
-      "title": "State independence assumption explicitly for variance",
-      "comment": "Note that \"independent random variables\" applies across coordinates $i$ as well as between $q$ and $k$. Worth tightening the phrasing inside Footnote 4?",
+      "title": "State independence across coordinates explicitly",
+      "comment": "Note that variance $d_k$ in $q \\cdot k = \\sum_{i=1}^{d_k} q_ik_i$ requires independence across coordinates $i$ as well as between $q$ and $k$. Worth making explicit?",
       "suggestion": "",
       "status": "open",
       "acceptedSource": null,
@@ -204,7 +197,7 @@
         "model": ""
       },
       "createdAt": "2026-12-06T10:45:00Z",
-      "updatedAt": "2026-12-06T10:47:00Z",
+      "updatedAt": "2026-12-06T10:49:00Z",
       "replies": [
         {
           "id": "r-fn-1",
@@ -212,10 +205,22 @@
             "type": "user",
             "name": "Alice"
           },
-          "text": "Good catch—make it i.i.d. components with zero mean and unit variance.",
-          "suggestion": "Assuming independent components across $q$ and $k$ with mean $0$ and variance $1$, their dot product $q \\cdot k = \\sum_{i=1}^{d_k} q_i k_i$ has mean $0$ and variance $d_k$.",
+          "text": "Yes—frame it concisely in terms of independent coordinates $q_i, k_i$.",
+          "suggestion": "",
           "createdAt": "2026-12-06T10:47:00Z",
           "updatedAt": "2026-12-06T10:47:00Z"
+        },
+        {
+          "id": "r-fn-2",
+          "author": {
+            "type": "ai",
+            "name": "Reviewer Agent",
+            "model": ""
+          },
+          "text": "Explicitly scoped per-coordinate independence in the summation:",
+          "suggestion": "With independent components $q_i, k_i$ ($i = 1, \\dots, d_k$), their dot product $q \\cdot k = \\sum_{i=1}^{d_k} q_i k_i$ has mean $0$ and variance $d_k$.",
+          "createdAt": "2026-12-06T10:49:00Z",
+          "updatedAt": "2026-12-06T10:49:00Z"
         }
       ],
       "anchorExact": "Then their dot product, $q \\cdot k = \\sum_{i=1}^{d_k} q_ik_i$, has mean $0$ and variance $d_k$.",
@@ -224,50 +229,7 @@
       "prefix": "andom variables with mean $0$ and variance $1$. ",
       "suffix": "",
       "anchorOffset": 153,
-      "quote": "Then their dot product, , has mean and variance .",
-      "anchorStatus": "anchored"
-    },
-    {
-      "id": "d-why-1",
-      "blockId": "p-sec-4-6",
-      "section": "4",
-      "subsection": "4",
-      "category": "Grammar",
-      "severity": "minor",
-      "title": "Fix missing article (\"As a side benefit\")",
-      "comment": "Missing indefinite article \"a\" in \"As side benefit\"; also consider \"can\" instead of tentative \"could\".",
-      "suggestion": "As a side benefit, self-attention could yield more interpretable models.",
-      "status": "accepted",
-      "acceptedSource": "r-why-1",
-      "acceptedBy": "Alice",
-      "acceptedAt": "2026-12-06T10:52:00Z",
-      "author": {
-        "type": "ai",
-        "name": "Reviewer Agent",
-        "model": ""
-      },
-      "createdAt": "2026-12-06T10:50:00Z",
-      "updatedAt": "2026-12-06T10:52:00Z",
-      "replies": [
-        {
-          "id": "r-why-1",
-          "author": {
-            "type": "user",
-            "name": "Alice"
-          },
-          "text": "Switching both the article and modal verb (\"can\") so it reads cleanly.",
-          "suggestion": "As a side benefit, self-attention can yield more interpretable models.",
-          "createdAt": "2026-12-06T10:52:00Z",
-          "updatedAt": "2026-12-06T10:52:00Z"
-        }
-      ],
-      "anchorExact": "As side benefit, self-attention could yield more interpretable models.",
-      "anchorStart": "As side benefit, self-attention could yield more interpretable models.",
-      "anchorEnd": "nefit, self-attention could yield more interpretable models.",
-      "prefix": "",
-      "suffix": " We inspect attention distributions from our mod",
-      "anchorOffset": 0,
-      "quote": "As side benefit, self-attention could yield more interpretable models.",
+      "quote": "Then their dot product, $q \\cdot k = \\sum_{i=1}^{d_k} q_ik_i$, has mean $0$ and variance $d_k$.",
       "anchorStatus": "anchored"
     },
     {
@@ -298,7 +260,7 @@
             "type": "user",
             "name": "Alice"
           },
-          "text": "Great catch! 41.8 is the updated result with $P_{drop}=0.1$ from Table 2—please align the prose to 41.8.",
+          "text": "Great catch! $41.8$ is the updated result with $P_{drop}=0.1$ in Table 2—please align the prose and trim unnecessary words.",
           "suggestion": "",
           "createdAt": "2026-12-06T10:56:30Z",
           "updatedAt": "2026-12-06T10:56:30Z"
@@ -310,8 +272,8 @@
             "name": "Codex",
             "model": "gpt-6.2-sol"
           },
-          "text": "Updated the En-Fr BLEU score to $41.8$ so Section 6.1 matches the Abstract and Table 2.",
-          "suggestion": "On the WMT 2014 English-to-French translation task, our big model achieves a BLEU score of $41.8$, outperforming all previously published single models at less than $1/4$ the training cost of the prior state-of-the-art model.",
+          "text": "Updated the En-Fr BLEU score to $41.8$ so Section 6.1 matches the Abstract and Table 2 while keeping $1/4$:",
+          "suggestion": "On the WMT 2014 English-to-French translation task, our big model achieves a BLEU score of $41.8$, outperforming all previously published single models at less than $1/4$ the training cost of the previous state-of-the-art model.",
           "createdAt": "2026-12-06T10:58:00Z",
           "updatedAt": "2026-12-06T10:58:00Z"
         }
@@ -322,7 +284,7 @@
       "prefix": "",
       "suffix": " The Transformer (big) model trained for English",
       "anchorOffset": 0,
-      "quote": "On the WMT 2014 English-to-French translation task, our big model achieves a BLEU score of , outperforming all of the previously published single models, at less than the training cost of the previous state-of-the-art model.",
+      "quote": "On the WMT 2014 English-to-French translation task, our big model achieves a BLEU score of $41.0$, outperforming all of the previously published single models, at less than $1/4$ the training cost of the previous state-of-the-art model.",
       "anchorStatus": "anchored"
     }
   ]

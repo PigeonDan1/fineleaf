@@ -36,9 +36,9 @@
 | `--pdf-highlight` | `rgba(59, 130, 246, 0.09)` + `2px solid rgba(37, 99, 235, 0.60)` | Restrained cobalt sync box on PDF pages (distinct from table shading and comment colors) |
 
 Typography:
-- **Manuscript Body**: `'Source Serif 4', Georgia, serif`
-- **UI & Chrome**: `'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif`
-- **LaTeX / Commands**: `'JetBrains Mono', ui-monospace, monospace`
+- **Manuscript Body**: `'Source Serif 4', 'Georgia', 'TeX Gyre Termes', 'TeX Gyre Pagella', 'Times New Roman', serif`
+- **UI & Chrome**: `'Inter', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Helvetica, 'TeX Gyre Heros', 'Fira Sans', 'PingFang SC', sans-serif`
+- **LaTeX / Commands**: `'JetBrains Mono', ui-monospace, 'Fira Mono', 'TeX Gyre Cursor', monospace`
 
 ---
 
@@ -54,7 +54,7 @@ Typography:
      - `#collaborators`: Stacked overlapping 25px circular initials showing **other currently online collaborators** (never yourself); hover shows full name.
      - `#user-pill`: Current user avatar + display name + quick action (`Switch / Sign out` or `Edit name` in `none` mode).
 2. **Optional Demo Ribbon (`34px` slim bar, visible only when `window.FINELEAF_DEMO === true`)**:
-   - Left: `Interactive Demo · Attention Is All You Need (Vaswani et al., 2017) · Changes saved locally in browser`.
+   - Left: `DEMO` badge + `{title} · Changes are saved in this browser`.
    - Right: `← Overview` link (`../`), `Reset Demo` button, and `GitHub` link.
 3. **Resizers & Overlay Scrollbars**:
    - Overleaf-style `7px` draggable splitters between visible panes (double-click or `Home` resets defaults).
@@ -81,9 +81,11 @@ Replace any hardcoded model-specific icon with a neutral slate/indigo `.cc-autho
 
 ## Landing Page (`site/index.html` + `site/landing.css`)
 
-Inspired by `t3.codes` and `orca.dev` precision developer-tool presentation:
-1. **Obsidian Precision Canvas (`#09090B`)**: Deep dark canvas with a subtle `48px × 48px` radially masked architectural grid and soft cobalt ambient glow behind the showcase stage, creating strong contrast against the paper-white Fineleaf app inside the stage bezel.
-2. **Minimal Header**: Fineleaf mark + wordmark (`Fineleaf`), `GitHub` link, and `Live Demo` link.
-3. **Hero**: Tightly tracked H1 (`Threaded review for human–agent paper polishing.`), 1-sentence subtitle folding in open-source (MIT) & self-hosted positioning, stark white primary CTA (`Launch Interactive Demo →` pointing to `./demo/`), and secondary `View on GitHub` link.
-4. **Unified 4-Node Workflow Showcase**: Horizontal clickable 4-step workflow bar (`01 Read & Sync` → `02 Annotate` → `03 Discuss` → `04 Preview`) with live bottom-edge progress indicator, controlling an elevated showcase frame playing real looping MP4 screen recordings captured from `./demo/` with a translucent circular dot cursor + click ripple, paired with one crisp single-line takeaway beneath the stage.
-5. **Slim Footer**: `Fineleaf · MIT License · Interactive Demo · GitHub · Documentation`.
+Applies the deep minimalist principles of `t3.codes` and `orca.dev` (radical signal-to-noise restraint, product-as-hero, visual continuity with the application itself) on Fineleaf's own editorial material palette rather than copying dark mode:
+1. **Warm Editorial Canvas (`#F6F5F1`)**: Light-mode canvas matching the real workspace shell, overlaid with a subtle `48px × 48px` radially masked hairline architectural grid (`rgba(15, 23, 42, 0.04)`) and soft cobalt highlight, framing a pure crisp `#FFFFFF` elevated showcase bezel with realistic paper-desk depth shadow.
+2. **Minimal Header**: Light-mode Fineleaf emblem + wordmark (`Fineleaf`), `GitHub` link, and `Live Demo` link.
+3. **Hero & 3-Button Hierarchy**: Tightly tracked H1 (`Threaded review for human–agent paper polishing.`), 1-sentence subtitle folding in open-source (MIT) & self-hosted positioning, and a balanced two-row action stack:
+   - Row 1 (Primary Action Pair): `[Fineleaf logo] Live Demo →` (`#0F172A` editorial ink shifting smoothly to cobalt `#2563EB` on hover) paired cleanly beside `[🤖] Deploy via Agent` (crisp sheet white `#FFFFFF` with `#D5D3C9` hairline border, scrolling to `#deploy-agent`).
+   - Row 2 (Quiet Tertiary Link): `[GitHub Octocat] View on GitHub ↗` muted borderless pill centered directly underneath.
+4. **Unified 4-Node Workflow Showcase**: Horizontal clickable 4-step workflow bar (`01 Read & Sync` → `02 Annotate` → `03 Discuss` → `04 Preview`) with live bottom-edge cobalt progress indicator, controlling an elevated crisp white showcase frame playing real looping HD MP4 screen recordings captured from `./demo/` with deliberate pacing and legible Helvetica-metric typography (`TeX Gyre Heros` / `TeX Gyre Termes`), paired with one crisp single-line takeaway beneath the stage.
+5. **Concise Deploy via Agent Card (`#deploy-agent`)**: Clean compact card beneath the showcase housing a one-click `Copy Prompt` button and the ready-to-paste `AGENTS.md` prompt, plus quiet links to manual setup.

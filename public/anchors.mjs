@@ -25,7 +25,7 @@ export function describe(text, start, end) {
   const plain = projection(exact.replace(/\$[^$]*\$/g, '')).text || exact;
   return { anchorExact: exact, anchorStart: plain.slice(0, 80), anchorEnd: plain.slice(-60),
     prefix: text.slice(Math.max(0, start - 48), start), suffix: text.slice(end, end + 48),
-    anchorOffset: start, quote: plain };
+    anchorOffset: start, quote: exact };
 }
 
 function candidates(text, comment) {

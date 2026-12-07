@@ -331,6 +331,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     footnotePositions.clear();
     let section = '';
     for (const block of paperBody.children) {
+      if (block === paperReferences) continue;
       if (block.matches('.paper-abstract')) section = block.dataset.blockId;
       if (block.matches('h2,h3,h4')) section = block.querySelector('.sec-num')?.textContent.replace(/\.$/, '') || '';
       for (const call of block.querySelectorAll('.fn-ref a[data-paper-preview]')) {
@@ -566,9 +567,33 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
       .replace(/"/g, '&quot;');
   }
 
-  const inlineMath = new Map();
+  const commentMath = new Map();
+  function renderCommentMath(latex, displayMode, fallback) {
+    if (!window.katex) return escapeHtml(fallback);
+    const key = (displayMode ? 'display:' : 'inline:') + latex;
+    try {
+      if (commentMath.has(key)) return commentMath.get(key);
+      const html = window.katex.renderToString(latex, {throwOnError: false, displayMode});
+      if (commentMath.size >= 512) commentMath.clear();
+      commentMath.set(key, html);
+      return html;
+    } catch {
+      return escapeHtml(fallback);
+    }
+  }
+
   function renderLatexInlineText(text) {
-    let s = escapeHtml(text);
+    const math = [];
+    // Keep math source intact through prose formatting, then expand each token once.
+    const source = String(text || '').replace(/\0/g, '\uFFFD').replace(
+      /(?<!\\)\$\$([\s\S]+?)(?<!\\)\$\$|(?<!\\)\$((?:\\[^\n]|[^\\$\n])+)\$/g,
+      (match, display, inline) => {
+        const html = renderCommentMath(display ?? inline, display !== undefined, match);
+        const token = '\0' + math.length + '\0';
+        math.push(display === undefined ? html : '<span class="math-display-block">' + html + '</span>');
+        return token;
+      });
+    let s = escapeHtml(source);
     s = s.replace(/~?\\cite\{([^}]+)\}/g, (_, keys) => {
       if (!paperData) return `[${keys}]`;
       const nums = keys.split(',').map((k) => {
@@ -580,19 +605,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     s = s.replace(/\\textit\{([^}]+)\}/g, '<em>$1</em>');
     s = s.replace(/\\textbf\{([^}]+)\}/g, '<strong>$1</strong>');
     s = s.replace(/--/g, '–');
-    if (!window.katex) return s;
-    return s.replace(/\$([^$]+)\$/g, (_, expr) => {
-      try {
-        if (inlineMath.has(expr)) return inlineMath.get(expr);
-        const unescaped = expr.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
-        const html = window.katex.renderToString(unescaped, {throwOnError:false, displayMode:false});
-        if (inlineMath.size >= 512) inlineMath.clear();
-        inlineMath.set(expr, html);
-        return html;
-      } catch {
-        return `$${expr}$`;
-      }
-    });
+    return s.replace(/\0(\d+)\0/g, (_, index) => math[index]);
   }
 
   function renderMathOnce(root) {
@@ -635,6 +648,8 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
           </div>`);
       } else if (b.type === 'keywords') {
         bodyParts.push(`<div class="paper-keywords" data-block-id="${b.id}"><strong data-i18n="keywords" data-source-text="Index Terms—"></strong>${b.html}</div>`);
+      } else if (b.type === 'references') {
+        bodyParts.push('<div data-references-slot></div>');
       } else if (['section', 'subsection', 'subsubsection'].includes(b.type)) {
         currentSub = b.number;
         const level = {section:2, subsection:3, subsubsection:4}[b.type];
@@ -695,9 +710,13 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     }
 
     paperReferences.hidden = !paperData.references?.length;
+    paperReferences.dataset.blockId = 'references';
     paperReferences.innerHTML = `<h2 data-i18n="references"></h2>` + (paperData.references || [])
       .map((r) => `<div class="ref-item" id="ref-${escapeHtml(r.key)}"><span class="ref-num">[${r.num}]</span><span><span class="entry-text">${escapeHtml(r.text)}</span></span></div>`)
       .join('');
+    const referencesSlot = paperBody.querySelector('[data-references-slot]');
+    if (referencesSlot) referencesSlot.replaceWith(paperReferences);
+    else paperFootnotes.after(paperReferences);
     tocNav.replaceChildren();
     navigation.prepare();
     applyTranslations(paperFootnotes);
@@ -803,6 +822,19 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
         return;
       }
       if (accepted.text) {
+        const equation = blockEl.matches('.paper-eq') && blockEl.querySelector(':scope > .paper-eq-body');
+        if (equation) {
+          const latex = accepted.text.trim()
+            .replace(/^\$\$([\s\S]*)\$\$$|^\$([\s\S]*)\$$|^\\\[([\s\S]*)\\\]$/, '$1$2$3').trim();
+          const body = document.createElement('div');
+          body.className = 'paper-eq-body ann-accepted' + (isActive ? ' is-active' : '');
+          body.dataset.commentId = comment.id;
+          body.dataset.sourceText = domProjection(equation).text;
+          body.dataset.latex = latex;
+          body.innerHTML = renderCommentMath(latex, true, latex);
+          equation.replaceWith(body);
+          return;
+        }
         const span = document.createElement('span');
         span.className = `ann-accepted ${isActive ? 'is-active' : ''}`;
         span.dataset.commentId = comment.id;
@@ -892,12 +924,15 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
   }
 
   function buildTOC() {
-    const abstract = paperData.blocks.find(b => b.type === 'abstract');
-    const headings = paperData.blocks.filter(b => ['section','subsection','subsubsection'].includes(b.type));
-    if (abstract) headings.unshift(abstract);
+    const headings = paperData.blocks.filter(b => ['abstract', 'section', 'subsection', 'subsubsection'].includes(b.type)
+      || (b.type === 'references' && paperData.references?.length));
 
     tocNav.innerHTML = headings.map(b => {
-      const isAbstract = b === abstract;
+      if (b.type === 'references') {
+        return '<a class="toc-item" href="#paper-references"><span data-i18n="references">' +
+          escapeHtml(t('references')) + '</span></a>';
+      }
+      const isAbstract = b.type === 'abstract';
       const label = isAbstract ? t('abstract') : [b.number && b.number + '.', b.plain_title].filter(Boolean).join(' ');
       const depth = {subsection: 'toc-sub', subsubsection: 'toc-subsub'}[b.type] || '';
       return `
@@ -1128,7 +1163,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
         </div>
       </div>
       ${c.title ? `<div class="cc-title">${escapeHtml(c.title)}</div>` : ''}
-      ${c.quote ? `<div class="cc-quote">“${escapeHtml(c.quote)}”</div>` : ''}
+      ${c.quote ? `<div class="cc-quote">“${renderLatexInlineText(c.quote)}”</div>` : ''}
       ${c.comment ? `<div class="cc-body">${renderLatexInlineText(c.comment)}</div>` : ''}
       ${sugBlock}
       <div class="cc-meta">
@@ -1400,7 +1435,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     if (ctx.quote) {
       $('ed-sec-quote').hidden = false;
       $('ed-sec-quote').open = true;
-      $('ed-quote-text').textContent = `“${ctx.quote}”`;
+      $('ed-quote-text').innerHTML = `“${renderLatexInlineText(ctx.quote)}”`;
     } else {
       $('ed-sec-quote').hidden = true;
     }
@@ -1581,7 +1616,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
         ? range.commonAncestorContainer
         : range.commonAncestorContainer.parentElement;
       const block = container && container.closest('[data-block-id]');
-      if (!block || !$('paper-stage').contains(block)) {
+      if (!block || block === paperReferences || !$('paper-stage').contains(block)) {
         selectionBtn.hidden = true;
         return;
       }
@@ -1685,7 +1720,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
             <span>${escapeHtml(c.subsection || '')} ${escapeHtml(c.title || t('revision'))}</span>
             <span class="history-time">${escapeHtml(info?.sourceName || '')}</span>
           </div>
-          ${c.quote ? `<div class="diff-old">${escapeHtml(c.quote)}</div>` : ''}
+          ${c.quote ? `<div class="diff-old">${renderLatexInlineText(c.quote)}</div>` : ''}
           ${info?.isDelete
             ? `<div style="color:#b91c1c;font-weight:600;margin-top:4px;">${t('deleteSentence')}</div>`
             : `<div class="diff-new">${renderLatexInlineText(info?.text || '')}</div>`}

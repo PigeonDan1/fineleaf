@@ -9,15 +9,15 @@
 
 An open-source (MIT), self-hosted collaborative workspace for refining LaTeX manuscripts through synchronized PDF inspection, multi-turn review threads, and inline KaTeX previews.
 
-[![Live Demo](https://img.shields.io/badge/Live_Demo-Launch_Now-2563eb?style=flat-square)](https://whk-sjtu.github.io/fineleaf/)
+[![Project Page](https://img.shields.io/badge/Project_Page-Overview-0f172a?style=flat-square)](https://whk-sjtu.github.io/fineleaf/)
+[![Live Demo](https://img.shields.io/badge/Live_Demo-Launch_Now-2563eb?style=flat-square)](https://whk-sjtu.github.io/fineleaf/demo/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-059669?style=flat-square)](./LICENSE)
-[![Node >= 24](https://img.shields.io/badge/Server-Node_24_%7C_Cloudflare_D1-0f172a?style=flat-square)](./docs/deploy/local.md)
 
-[**Interactive Demo**](https://whk-sjtu.github.io/fineleaf/demo/) · [**Agent-First Deployment**](#-agent-first-deployment) · [**30-Second Quickstart**](#-30-second-quickstart) · [**Docs**](#-documentation)
+[**Project Page**](https://whk-sjtu.github.io/fineleaf/) · [**Live Demo**](https://whk-sjtu.github.io/fineleaf/demo/) · [**Agent-First Deployment**](#-agent-first-deployment) · [**30-Second Quickstart**](#-30-second-quickstart) · [**Docs**](#-documentation)
 
 <br />
 
-<a href="https://whk-sjtu.github.io/fineleaf/">
+<a href="https://whk-sjtu.github.io/fineleaf/demo/">
   <img src="./docs/assets/preview.png" alt="Fineleaf 4-pane synchronized paper polishing workspace" width="100%" />
 </a>
 

@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src/cli"))
@@ -14,6 +15,8 @@ try:
     import pymupdf
 except ImportError:
     pymupdf = None
+else:
+    from pdf_map import build_map
 
 
 class ParserTests(unittest.TestCase):
@@ -195,11 +198,81 @@ class ParserTests(unittest.TestCase):
         self.assertIn('href="#table-1">1</a>', paper["blocks"][1]["html"])
         table = paper["blocks"][2]
         self.assertEqual(table["note"], "A note.")
-        self.assertIn('<th rowspan="2">Method</th><th colspan="2">Accuracy</th>', table["html"])
-        self.assertIn("<tr><td>Dev</td><td>Test</td></tr>", table["html"])
+        grid = ElementTree.fromstring(table["html"])
+        self.assertEqual(grid.attrib, {"class": "academic-table"})
+        self.assertEqual([g.get("span") for g in grid.findall("colgroup")], ["1", "2"])
+        method, accuracy = grid.findall("./thead/tr[1]/th")
+        self.assertEqual((method.text, method.get("scope"), method.get("rowspan")), ("Method", "col", "2"))
+        self.assertEqual((accuracy.text, accuracy.get("scope"), accuracy.get("colspan")), ("Accuracy", "colgroup", "2"))
+        self.assertEqual(accuracy.get("class"), "center partial-rule")
+        self.assertEqual([th.text for th in grid.findall("./thead/tr[2]/th")], ["Dev", "Test"])
+        self.assertEqual([th.text for th in grid.findall("./tbody/tr/th[@scope='row']")], ["One", "Two"])
+        self.assertEqual(grid.find("./tbody[2]/tr").get("class"), "group-divider")
         self.assertIn("A &amp; B", table["html"])
         for unwanted in ("9pt", "specialrule", "toprule", "cmidrule", "boldmath"):
             self.assertNotIn(unwanted, table["html"])
+        self.assertEqual(paper["blocks"][-1]["id"], "references")
+
+    def test_tabular_alignment_and_rules_without_an_explicit_header_boundary(self):
+        paper, warnings = self.build(r"""
+            \begin{table}
+            \begin{tabular*}{\linewidth}[t]{@{}|>{\small}p{2em}<{!}m{1em}b{1em}Xl!{~}*{2}{cS[table-format=2.1]}r}
+            \hline\rule{0pt}{2ex}
+            A & B & C & D & E & F & G & H & I & J \\
+            \cline{6-7}
+            \hspace*{1em}Indented & 2 & 3 & 4 & 5 & \multicolumn{2}{r}{\bfseries$\boldmath x$} & 8 \\
+            \addlinespace[2pt]
+            Next & $y$ \\
+            \hline
+            \end{tabular*}
+            \end{table}
+        """)
+        self.assertEqual(warnings, [])
+        grid = ElementTree.fromstring(paper["blocks"][0]["html"])
+        self.assertEqual([th.get("class") for th in grid.findall("./thead/tr/th")],
+                         ["text"] * 5 + ["center partial-rule", "metric partial-rule", "center", "metric", "metric"])
+        label = grid.find("./tbody/tr[1]/th")
+        self.assertEqual((label.text, label.get("class")), ("Indented", "text indented-label"))
+        span = grid.find("./tbody/tr[1]/td[@colspan='2']")
+        self.assertEqual((span.get("class"), span[0].get("data-latex")), ("metric", "x"))
+        self.assertEqual(grid.find("./tbody/tr[2]").get("class"), "spaced-row")
+
+    def test_bibliography_commands_insert_one_references_block_before_the_appendix(self):
+        self.write("refs.bib", "@article{test, title={Example}, author={A. Reader}, year={2025}}")
+        for command in (r"\bibliography{refs}", r"\printbibliography[heading=bibintoc]"):
+            with self.subTest(command=command):
+                paper, warnings = self.build(r"""
+                    \addbibresource{refs.bib}
+                    \section{Conclusion}
+                    See \cite{test}.
+                """ + command + r"""
+                    \appendix
+                    \section{Extra}
+                    Appendix text.
+                    \bibliography{refs}
+                """)
+                self.assertEqual(warnings, [])
+                self.assertEqual([b["id"] for b in paper["blocks"]],
+                                 ["sec-1", "p-sec-1-1", "references", "sec-A", "p-sec-A-1"])
+                self.assertEqual(paper["blocks"][2], {"id": "references", "type": "references",
+                                                     "anchor": "references", "section": "", "subsection": ""})
+        paper, warnings = self.build(r"\addbibresource{refs.bib} See \cite{test}.")
+        self.assertEqual(warnings, [])
+        self.assertEqual([b["id"] for b in paper["blocks"]], ["p-front-1", "references"])
+
+    @unittest.skipUnless(pymupdf, "PyMuPDF required")
+    def test_missing_pdf_references_heading_preserves_appendix_mapping(self):
+        with pymupdf.open() as doc:
+            page = doc.new_page()
+            page.insert_text((60, 100), "See references in the companion volume.")
+            page.insert_text((60, 140), "Appendix")
+            data = doc.tobytes()
+        mapping = build_map(data, {"blocks": [
+            {"id": "references", "type": "references"},
+            {"id": "appendix", "type": "section", "title": "Appendix"},
+        ]})
+        self.assertEqual(list(mapping["blocks"]), ["appendix"])
+        self.assertEqual([b["id"] for b in mapping["unmatched"]], ["references"])
 
     @unittest.skipUnless(pymupdf, "PyMuPDF required")
     def test_graphicspath_overrides_multiple_images_and_cropped_pdf(self):
@@ -280,7 +353,24 @@ class ParserTests(unittest.TestCase):
         self.assertEqual([b["number"] for b in sections], list(map(str, range(1, 8))) + [""])
         self.assertIn("Visualizations", sections[-1]["plain_title"])
         self.assertEqual(collections.Counter(b["type"] for b in paper["blocks"])["equation"], 5)
-        self.assertEqual([b["number"] for b in paper["blocks"] if b["type"] == "table"], ["1", "2", "3", "4"])
+        tail = ["sec-7", "p-sec-7-1", "p-sec-7-2", "p-sec-7-3", "p-sec-7-4", "references",
+                "sec-attention-visualizations", "figure-3", "figure-4", "figure-5"]
+        self.assertEqual([b["id"] for b in paper["blocks"][-len(tail):]], tail)
+        tables = [b for b in paper["blocks"] if b["type"] == "table"]
+        self.assertEqual([b["number"] for b in tables], ["1", "2", "3", "4"])
+        grids = [ElementTree.fromstring(b["html"]) for b in tables]
+        for grid, header_rows, row_groups in zip(grids, [2, 2, 2, 1], [1, 3, 7, 5]):
+            self.assertEqual(grid.get("class"), "academic-table")
+            self.assertEqual(len(grid.findall("./thead/tr")), header_rows)
+            self.assertEqual(len(grid.findall("./tbody")), row_groups)
+            self.assertEqual(len(grid.findall("./tbody/tr[@class='group-divider']")), row_groups - 1)
+        self.assertEqual(grids[0].find("./thead/tr[2]/th[3]").text, "Operations")
+        self.assertEqual([th.text for th in grids[1].findall(".//th[@class='center partial-rule']")],
+                         ["BLEU", "Training Cost (FLOPs)"])
+        self.assertIsNotNone(grids[1].find(r".//span[@data-latex='3.3\cdot10^{18}']"))
+        self.assertEqual([th.text for th in grids[2].findall("./tbody/tr/th[@scope='rowgroup']")],
+                         ["(A)", "(B)", "(C)", "(D)"])
+        self.assertEqual(grids[3].find("./thead/tr/th").text, "Parser")
         images = [image for b in paper["blocks"] if b["type"] == "figure" for image in b.get("images", [b])]
         self.assertEqual(len(images), 8)
         for image in images:
@@ -289,3 +379,11 @@ class ParserTests(unittest.TestCase):
             self.assertGreater(image["width"], 0)
             self.assertGreater(image["height"], 0)
         self.assertIn("applications", " ".join(plain(b.get("title", "")).lower() for b in paper["blocks"]))
+        pdf = source / "paper.pdf"
+        if pdf.is_file():
+            mapping = build_map(pdf.read_bytes(), paper)
+            self.assertEqual(len(mapping["pages"]), 15)
+            self.assertEqual(mapping["unmatched"], [])
+            self.assertEqual(set(mapping["blocks"]), {b["id"] for b in paper["blocks"]})
+            self.assertEqual([mapping["blocks"][key]["regions"][0]["page"] for key in tail[-5:]],
+                             [10, 13, 13, 14, 15])

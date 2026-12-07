@@ -16,16 +16,21 @@
     <div class="container site-nav-inner">
       <a class="brand-link" href="./">
         <svg viewBox="0 0 28 28" width="24" height="24" fill="none" aria-hidden="true">
-          <rect x="3" y="3" width="22" height="22" rx="6" fill="#172554" stroke="#3B82F6" stroke-opacity="0.45" stroke-width="1.2"/>
-          <path d="M9 20.5C9 13.5 13.2 8.5 20 7.5C19 14.3 14.5 18.8 9 20.5Z" fill="#3B82F6" fill-opacity="0.28" stroke="#60A5FA" stroke-width="1.7" stroke-linejoin="round"/>
-          <path d="M9 20.5L15.8 13.2" stroke="#F8FAFC" stroke-width="1.6" stroke-linecap="round"/>
-          <path d="M18.8 17.5H20.8M17.2 20H20.8" stroke="#34D399" stroke-width="1.6" stroke-linecap="round"/>
+          <rect x="3" y="3" width="22" height="22" rx="6" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1.2"/>
+          <path d="M9 20.5C9 13.5 13.2 8.5 20 7.5C19 14.3 14.5 18.8 9 20.5Z" fill="#2563EB" fill-opacity="0.16" stroke="#2563EB" stroke-width="1.7" stroke-linejoin="round"/>
+          <path d="M9 20.5L15.8 13.2" stroke="#0F172A" stroke-width="1.6" stroke-linecap="round"/>
+          <path d="M18.8 17.5H20.8M17.2 20H20.8" stroke="#059669" stroke-width="1.6" stroke-linecap="round"/>
         </svg>
         <span>Fineleaf</span>
       </a>
       <div class="nav-actions">
-        <a class="nav-link" href="https://github.com/whk-sjtu/fineleaf" target="_blank" rel="noopener">GitHub</a>
-        <a class="nav-link" href="./demo/">Live Demo</a>
+        <a class="nav-link nav-github" href="https://github.com/whk-sjtu/fineleaf" target="_blank" rel="noopener">
+          <svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true">
+            <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8"/>
+          </svg>
+          <span>GitHub</span>
+        </a>
+        <a class="nav-link nav-demo" href="./demo/">Live Demo</a>
       </div>
     </div>
   </header>
@@ -39,20 +44,41 @@
         <p class="hero-lead">
           Turn every revision into a shared, traceable thread between co-authors and AI agents alongside your compiled PDF — open-source (MIT) and self-hosted.
         </p>
-        <div class="hero-actions">
-          <a class="hero-cta" href="./demo/">
-            <span>Launch Interactive Demo</span>
-            <span aria-hidden="true">→</span>
-          </a>
-          <a class="hero-secondary" href="https://github.com/whk-sjtu/fineleaf" target="_blank" rel="noopener">
-            <span>View on GitHub</span>
-          </a>
+
+        <div class="hero-action-stack">
+          <div class="hero-actions-primary">
+            <a class="hero-cta" href="./demo/">
+              <svg class="cta-logo" viewBox="0 0 28 28" width="18" height="18" fill="none" aria-hidden="true">
+                <rect x="2.5" y="2.5" width="23" height="23" rx="6" fill="rgba(255,255,255,0.12)" stroke="rgba(255,255,255,0.24)" stroke-width="1.2"/>
+                <path d="M9 20.5C9 13.5 13.2 8.5 20 7.5C19 14.3 14.5 18.8 9 20.5Z" fill="#60A5FA" fill-opacity="0.34" stroke="#BFDBFE" stroke-width="1.7" stroke-linejoin="round"/>
+                <path d="M9 20.5L15.8 13.2" stroke="#FFFFFF" stroke-width="1.65" stroke-linecap="round"/>
+                <path d="M18.8 17.5H20.8M17.2 20H20.8" stroke="#34D399" stroke-width="1.65" stroke-linecap="round"/>
+              </svg>
+              <span>Live Demo</span>
+              <span class="cta-arrow" aria-hidden="true">→</span>
+            </a>
+
+            <a class="hero-secondary" href="#deploy-agent">
+              <span class="btn-emoji" aria-hidden="true">🤖</span>
+              <span>Deploy via Agent</span>
+            </a>
+          </div>
+
+          <div class="hero-actions-secondary">
+            <a class="hero-github" href="https://github.com/whk-sjtu/fineleaf" target="_blank" rel="noopener">
+              <svg class="gh-logo" viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true">
+                <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8"/>
+              </svg>
+              <span>View on GitHub</span>
+              <span class="gh-arrow" aria-hidden="true">↗</span>
+            </a>
+          </div>
         </div>
       </div>
     </section>
 
     <section class="showcase-section" aria-label="Workflow showcase">
-      <div class="container">
+      <div class="container" id="showcase-block">
         <div class="workflow-bar" role="tablist" aria-label="Fineleaf workflow steps">
           <button type="button" class="wf-node active" role="tab" aria-selected="true"
                   data-step="1"
@@ -107,13 +133,44 @@
         <p id="wf-caption" class="stage-caption">Jump sections and scroll compiled PDF and text in lockstep.</p>
       </div>
     </section>
+
+    <section id="deploy-agent" class="deploy-section" aria-labelledby="deploy-title">
+      <div class="container">
+        <div class="deploy-card" id="deploy-card">
+          <div class="deploy-head">
+            <div class="deploy-title-group">
+              <h2 id="deploy-title"><span aria-hidden="true">🤖</span> Deploy via Agent</h2>
+              <span class="deploy-meta">AGENTS.md · Codex · Claude Code · Gemini CLI · Cursor</span>
+            </div>
+            <button type="button" id="copy-agent-prompt" class="copy-prompt-btn">Copy Prompt</button>
+          </div>
+          <p class="deploy-lead">
+            Paste this prompt into your coding agent — it checks your local setup, asks your hosting and auth preferences, and deploys Fineleaf for your paper.
+          </p>
+          <pre id="agent-prompt" class="agent-prompt"><code>Clone https://github.com/whk-sjtu/fineleaf.git (or open my existing checkout) and follow AGENTS.md to deploy a Fineleaf review site for my paper.
+First run `python3 src/cli/fineleaf.py doctor --json` to detect Node, PyMuPDF, and installed LaTeX compilers, then ask me concisely about:
+1. Hosting target (Local Node, Cloudflare Workers + D1, ChatGPT Sites, or Docker / Cloud Run / VPS)
+2. Auth mode (none, passcode, or accounts)
+3. Paths to my main .tex, .bib/.bbl, .aux, and compiled PDF (plus which LaTeX compiler option I want if none is installed locally)
+
+Then configure paper.config.json, verify the parsed paper and PDF map, start or deploy the server, push the paper + PDF, and set up .env for ongoing review sync.</code></pre>
+          <p class="deploy-foot">
+            Prefer manual setup? See the
+            <a href="https://github.com/whk-sjtu/fineleaf#30-second-quickstart" target="_blank" rel="noopener">30-Second Quickstart ↗</a>
+            and
+            <a href="https://github.com/whk-sjtu/fineleaf#documentation" target="_blank" rel="noopener">Deployment Guides ↗</a>.
+          </p>
+        </div>
+      </div>
+    </section>
   </main>
 
   <footer class="site-footer">
     <div class="container footer-inner">
       <span>Fineleaf · MIT License</span>
       <div class="footer-links">
-        <a href="./demo/">Interactive Demo</a>
+        <a href="./demo/">Live Demo</a>
+        <a href="#deploy-agent">Deploy via Agent</a>
         <a href="https://github.com/whk-sjtu/fineleaf" target="_blank" rel="noopener">GitHub</a>
         <a href="https://github.com/whk-sjtu/fineleaf#readme" target="_blank" rel="noopener">Documentation</a>
       </div>
@@ -126,6 +183,23 @@
       const video = document.getElementById('wf-video');
       const source = document.getElementById('wf-source');
       const caption = document.getElementById('wf-caption');
+      const showcaseBlock = document.getElementById('showcase-block');
+      const siteNav = document.querySelector('.site-nav');
+      const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+      function centerShowcase() {
+        if (!showcaseBlock) return;
+        const navHeight = siteNav ? siteNav.getBoundingClientRect().height : 0;
+        const rect = showcaseBlock.getBoundingClientRect();
+        const usableHeight = window.innerHeight - navHeight;
+        const desiredTop = navHeight + Math.max(14, (usableHeight - rect.height) / 2);
+        const delta = rect.top - desiredTop;
+        if (Math.abs(delta) < 6) return;
+        window.scrollTo({
+          top: Math.max(0, window.scrollY + delta),
+          behavior: reducedMotion.matches ? 'instant' : 'smooth',
+        });
+      }
 
       function updateProgress() {
         const active = document.querySelector('.wf-node.active');
@@ -149,6 +223,7 @@
         }
         video.currentTime = 0;
         video.play().catch(() => {});
+        centerShowcase();
       }
 
       video.addEventListener('timeupdate', updateProgress);
@@ -159,9 +234,36 @@
           if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
             e.preventDefault();
             const next = nodes[(index + (e.key === 'ArrowRight' ? 1 : -1) + nodes.length) % nodes.length];
-            next.focus();
+            next.focus({ preventScroll: true });
             selectNode(next);
           }
+        });
+      });
+
+      const copyBtn = document.getElementById('copy-agent-prompt');
+      const promptEl = document.getElementById('agent-prompt');
+      const deployCard = document.getElementById('deploy-card');
+      let copyTimer;
+      copyBtn?.addEventListener('click', () => {
+        const text = promptEl?.textContent || '';
+        navigator.clipboard?.writeText(text).then(() => {
+          clearTimeout(copyTimer);
+          copyBtn.textContent = 'Copied ✓';
+          copyBtn.classList.add('is-copied');
+          copyTimer = setTimeout(() => {
+            copyBtn.textContent = 'Copy Prompt';
+            copyBtn.classList.remove('is-copied');
+          }, 2000);
+        }).catch(() => {});
+      });
+
+      document.querySelectorAll('a[href="#deploy-agent"]').forEach((link) => {
+        link.addEventListener('click', () => {
+          if (!deployCard) return;
+          deployCard.classList.remove('is-highlighted');
+          void deployCard.offsetWidth;
+          deployCard.classList.add('is-highlighted');
+          setTimeout(() => deployCard.classList.remove('is-highlighted'), 1200);
         });
       });
     })();

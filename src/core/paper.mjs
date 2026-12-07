@@ -39,6 +39,7 @@ export function paperBlocks(paper) {
     let value;
     switch (b.type) {
       case 'abstract': value = 'Abstract' + plain(b.html); break;
+      case 'references': value = 'References'; break;
       case 'keywords': value = 'Index Terms—' + plain(b.html); break;
       case 'section': case 'subsection': case 'subsubsection': value = (b.number ? b.number + '.' : '') + plain(b.title); break;
       case 'paragraph': value = plain(b.html); break;

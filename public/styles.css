@@ -15,9 +15,9 @@
   --note-line: #6366f1;
   --ease-out: cubic-bezier(.22, 1, .36, 1);
   --motion: 180ms var(--ease-out);
-  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
-  --font-serif: 'Source Serif 4', 'Georgia', 'Times New Roman', serif;
-  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Helvetica, 'TeX Gyre Heros', 'Fira Sans', 'Liberation Sans', 'PingFang SC', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif;
+  --font-serif: 'Source Serif 4', 'Georgia', 'TeX Gyre Termes', 'TeX Gyre Pagella', 'Times New Roman', 'Liberation Serif', 'Noto Serif CJK SC', serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, 'Fira Mono', 'TeX Gyre Cursor', 'Liberation Mono', monospace;
   --radius: 10px;
   --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06);
   --shadow-md: 0 6px 20px rgba(15, 23, 42, 0.09);
@@ -680,6 +680,19 @@ mark.ann-mark.is-active,
   scroll-margin-top: 80px;
 }
 .paper-eq-body { flex: 1; text-align: center; min-width: 0; }
+.paper-eq-body.ann-accepted {
+  display: block;
+  background: var(--accept-bg);
+  border-bottom: 2px solid var(--accept);
+  border-radius: 6px;
+  padding: 4px 10px;
+  color: #064e3b;
+  cursor: pointer;
+}
+.math-display-block {
+  display: block;
+  overflow-x: auto;
+}
 .paper-eq-num { font-family: var(--font-serif); font-size: 14px; color: var(--text-muted); flex-shrink: 0; }
 
 .paper-figure {
@@ -766,6 +779,7 @@ mark.ann-mark.is-active,
 :is(.academic-table, .ieee-table) .metric { text-align: right; }
 :is(.academic-table, .ieee-table) tbody .metric { white-space: nowrap; }
 :is(.academic-table, .ieee-table) .text { text-align: left; }
+:is(.academic-table, .ieee-table) .center { text-align: center; }
 :is(.academic-table, .ieee-table) .text[rowspan] { font-weight: 550; }
 :is(.academic-table, .ieee-table) tbody + tbody .group-divider { border-top: 1px dashed var(--border-strong); }
 :is(.academic-table, .ieee-table) .section-row { background: var(--bg-subtle); border-top: 1px solid var(--border-strong); }
@@ -816,6 +830,12 @@ mark.ann-mark.is-active,
   font-size: 12px;
   line-height: 1.55;
   color: var(--text-muted);
+  scroll-margin-top: 80px;
+}
+.paper-body .paper-references:not(:last-child) {
+  margin-bottom: 28px;
+  padding-bottom: 22px;
+  border-bottom: 1px solid var(--border);
 }
 .ref-item { display: flex; gap: 8px; margin-bottom: 6px; scroll-margin-top: 80px; }
 .ref-num { font-weight: 600; color: var(--text-main); min-width: 28px; }
@@ -978,17 +998,25 @@ mark.ann-mark.is-active,
 .cc-quote {
   font-family: var(--font-serif);
   font-size: 11.8px;
+  line-height: 1.48;
   color: var(--text-muted);
   background: var(--bg-subtle);
   border-left: 2px solid var(--border-strong);
-  padding: 4px 8px;
+  padding: 5px 8px;
   border-radius: 0 5px 5px 0;
   margin-bottom: 8px;
-  max-height: 44px;
+  max-height: 76px;
   overflow: hidden;
   display: -webkit-box;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
+}
+.cc-quote .katex-display,
+.cc-sug-text .katex-display {
+  margin: 0.3em 0;
+  font-size: 0.84em;
+  overflow-x: auto;
+  overflow-y: hidden;
 }
 .cc-body { font-size: 12.6px; line-height: 1.58; color: #374151; margin-bottom: 8px; white-space: pre-wrap; }
 
