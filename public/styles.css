@@ -1774,6 +1774,51 @@ mark.ann-mark.is-active,
 .workspace-dialog::backdrop { background: rgba(15, 23, 42, 0.34); }
 .workspace-dialog h2 { font-size: 17px; margin: 0 0 16px; }
 .workspace-dialog-actions { display: flex; justify-content: flex-end; margin-top: 16px; }
+.topbar .flush-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  white-space: nowrap;
+}
+.flush-badge, .flush-status {
+  border-radius: 999px;
+  padding: 2px 7px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.flush-button[data-status="running"]::before, .flush-status[data-status="running"]::before {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border: 1px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: flush-spin 0.8s linear infinite;
+  margin-inline-end: 3px;
+}
+@keyframes flush-spin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) {
+  .flush-button::before, .flush-status::before { animation: none !important; }
+}
+.flush-counts, .flush-result { margin: 0 0 12px; font-size: 13px; color: var(--text-muted); }
+.flush-result { overflow-wrap: anywhere; }
+#flush-dialog-status { width: fit-content; margin: 0 0 12px; }
+#flush-note {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-surface);
+  color: var(--text);
+  font: inherit;
+  resize: vertical;
+}
+#flush-dialog .workspace-dialog-actions { gap: 6px; flex-wrap: wrap; }
 .share-links-list { display: grid; gap: 8px; }
 .share-links-list > div {
   display: flex;

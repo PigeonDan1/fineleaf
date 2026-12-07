@@ -13,7 +13,7 @@ const demoPath = join(site, 'demo');
 const verifyDir = process.env.FINELEAF_VERIFY_DIR;
 const runFile = promisify(execFile);
 const ffmpeg = process.env.FFMPEG || '/usr/bin/ffmpeg';
-const demoStorageKey = 'fineleaf_demo_state_v1';
+const demoStorageKey = 'fineleaf_demo_state_v2';
 
 if (!existsSync(join(demoPath, 'paper.pdf'))) throw Error('Run npm run build:demo before the browser tests.');
 const readDemo = name => readFile(join(demoPath, name));
@@ -140,7 +140,7 @@ async function checkStaleDemoState(page, url) {
   async function assertSeedRestored() {
     await countIs(page, '.comment-card', seed.comments.length);
     assert.deepEqual(await readDemoState(page), {
-      version:seed.version, comments:seed.comments, history:seed.history || [], username:'You', seedHash,
+      version:seed.version, comments:seed.comments, history:seed.history || [], flushes:[], username:'You', seedHash,
     });
     assert.equal(await page.locator('.comment-card[data-comment-id="stale-old"]').count(), 0);
   }
@@ -690,6 +690,103 @@ async function postNote(page, selector, phrase, title, suggestion) {
   return card;
 }
 
+async function checkFlushUi(origin) {
+  async function signIn(page, role, passcode) {
+    await visible(page, '#auth-gate');
+    await page.locator('#auth-username').fill(role);
+    await page.locator('#auth-passcode').fill(passcode);
+    await page.locator('#auth-submit').click();
+    await textIs(page, '#user-role-badge', role);
+  }
+
+  async function sync(path, body) {
+    const response = await fetch(origin + path, {method: body ? 'POST' : 'GET', headers: {
+      'X-Sync-Key': syncKey, 'Content-Type': 'application/json',
+    }, body: body && JSON.stringify(body)});
+    assert.ok(response.ok, await response.clone().text());
+    return response.json();
+  }
+
+  await checkedPage(async page => {
+    await page.goto(origin + '/?lang=en');
+    await signIn(page, 'Owner', ownerPasscode);
+    const {comments} = await sync('/api/state');
+    const accepted = comments.filter(comment => comment.status === 'accepted').length;
+    const open = comments.filter(comment => comment.status === 'open').length;
+    await textIs(page, '#flush-badge', String(accepted + open));
+    await page.locator('#btn-flush').click();
+    await textIs(page, '#flush-counts', `Accepted edits: ${accepted} · Open threads: ${open}`);
+    await page.locator('#flush-note').fill('Publish the accepted revisions.');
+    await page.locator('#flush-submit').click();
+    await textIs(page, '#flush-label', 'Queued');
+    assert.equal((await sync('/api/state')).activeFlush.note, 'Publish the accepted revisions.');
+    await page.locator('#btn-flush').click();
+    await visible(page, '#flush-cancel');
+    await page.locator('#flush-cancel').click();
+    await textIs(page, '#flush-label', 'Flush');
+    assert.equal((await sync('/api/state')).activeFlush, null);
+
+    // Reopen the dialog under a new login while a response from the prior login is held.
+    for (const method of ['POST', 'DELETE']) {
+      const url = '**/api/flushes' + (method === 'DELETE' ? '/*' : '');
+      const pending = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      await page.route(url, async route => {
+        const response = await route.fetch();
+        pending.resolve(response.status());
+        await release.promise;
+        await route.fulfill({response});
+      }, {times:1});
+      await page.locator('#btn-flush').click();
+      const delivered = page.waitForResponse(response => response.request().method() === method &&
+        new URL(response.url()).pathname.startsWith('/api/flushes'));
+      if (method === 'POST') await page.locator('#flush-note').fill('Requested before signing out');
+      await page.locator(method === 'POST' ? '#flush-submit' : '#flush-cancel').click();
+      try {
+        assert.equal(await pending.promise, method === 'POST' ? 201 : 200);
+        await page.locator('#flush-close').click();
+        await page.locator('#btn-logout').click();
+        await visible(page, '#auth-gate');
+        await countIs(page, '#flush-dialog[open]', 0);
+        assert.equal(await page.locator('#flush-result').textContent(), '');
+        assert.equal(await page.locator('#flush-note').inputValue(), '');
+        await signIn(page, 'Owner', ownerPasscode);
+        await page.locator('#btn-flush').click();
+        if (method === 'DELETE') await page.locator('#flush-note').fill('A new draft');
+      } finally {
+        release.resolve();
+      }
+      await (await delivered).finished();
+      await visible(page, '#flush-dialog');
+      if (method === 'DELETE') assert.equal(await page.locator('#flush-note').inputValue(), 'A new draft');
+      await page.locator('#flush-close').click();
+    }
+
+    await page.locator('#btn-flush').click();
+    await page.locator('#flush-note').fill('Check collaborator status.');
+    await page.locator('#flush-submit').click();
+    await textIs(page, '#flush-label', 'Queued');
+  });
+  console.log('PASS Flush owner: actionable badge, note, cancellation and stale responses after sign-out');
+
+  let running;
+  for (const [role, passcode] of [['Author', authorPasscode], ['Reviewer', reviewerPasscode]]) {
+    await checkedPage(async page => {
+      await page.goto(origin + '/?lang=en');
+      await signIn(page, role, passcode);
+      assert.equal(await page.locator('#btn-flush').isVisible(), false);
+      assert.equal(await page.locator('#flush-cancel').isVisible(), false);
+      if (role === 'Author') {
+        await textIs(page, '#flush-status', 'Queued');
+        ({flush: running} = await sync('/api/sync/flushes/claim', {}));
+      }
+      await textIs(page, '#flush-status', 'Syncing…');
+    });
+  }
+  await sync('/api/sync/flushes/' + running.id + '/complete', {status:'completed', summary:'Browser check complete.'});
+  console.log('PASS Flush collaborators: Author and Reviewer see live status and have no Flush controls');
+}
+
 const accepted = '#paper-sheet .ann-accepted';
 const workspace = ['#app', '#workspace-grid', '#paper-stage', '#margin-canvas'];
 const panes = ['#toc-sidebar', '#pdf-pane', '#paper-stage', '#margin-pane'];
@@ -925,6 +1022,7 @@ try {
       await countIs(page, '[data-accept-source], [data-act-dismiss]', 0);
     });
     console.log('PASS live passcode reviewer: URL cleanup, passcode autofill, same-name isolation, own-note controls and reviewer restrictions');
+    await checkFlushUi(origin);
   } finally {
     await new Promise(done => shared.close(done));
   }
@@ -1012,15 +1110,30 @@ try {
       await countIs(page, '.comment-card[data-comment-id="d-abs-1"] .reply-item', 3);
       await visible(page, '.comment-card[data-comment-id="d-abs-1"].is-accepted');
       await countIs(page, '#collaborators .collaborator', 2);
-      const anchored = await page.evaluate(() => {
-        const state = JSON.parse(localStorage.getItem('fineleaf_demo_state_v1'));
+      const anchored = await page.evaluate(key => {
+        const state = JSON.parse(localStorage.getItem(key));
         return state.comments.filter(comment => comment.anchorStatus === 'orphaned' ||
           !document.querySelector(`#paper-sheet [data-comment-id="${CSS.escape(comment.id)}"]`)).map(comment => comment.id);
-      });
+      }, demoStorageKey);
       assert.deepEqual(anchored, []);
       await checkMath(page);
       await checkPaperStructure(page);
       await checkSeededQuotes(page);
+      await textIs(page, '#flush-badge', '5');
+      await page.locator('#btn-flush').click();
+      await textIs(page, '#flush-counts', 'Accepted edits: 2 · Open threads: 3');
+      await page.locator('#flush-note').fill('Demo instruction');
+      await page.locator('#flush-submit').click();
+      await textIs(page, '#flush-label', 'Queued');
+      await page.reload();
+      await textIs(page, '#flush-label', 'Queued');
+      await page.locator('#btn-flush').click();
+      await textIs(page, '#flush-result', 'Demo instruction');
+      await page.locator('#flush-cancel').click();
+      await textIs(page, '#flush-label', 'Flush');
+      assert.deepEqual((await readDemoState(page)).flushes, []);
+      console.log('PASS demo Flush: queue survives reload and cancels from the dialog');
+
       await page.locator('.comment-card[data-comment-id="d-fn-1"] .cc-title').click();
       await visible(page, '#paper-popover [data-comment-id="d-fn-1"].is-active');
       await page.keyboard.press('Escape');

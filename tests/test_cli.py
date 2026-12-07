@@ -1,13 +1,18 @@
+import argparse
 import json
 import os
 from pathlib import Path
 import select
+import shlex
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from unittest.mock import Mock, patch
+import urllib.error
 import urllib.request
 
 try:
@@ -18,6 +23,93 @@ except ImportError:
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "src/cli/fineleaf.py"
 NODE = shutil.which("node")
+
+
+sys.path.insert(0, str(CLI.parent))
+import watch
+
+FAKE_RUNNER = r"""
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+import time
+
+name = Path(sys.argv[0]).name
+args = sys.argv[1:]
+prompt_file = Path(args[0]) if name == "custom-runner" else None
+if name == "codex":
+    prompt = sys.stdin.read()
+elif name == "claude":
+    prompt = args[-1]
+else:
+    prompt = prompt_file.read_text(encoding="utf-8")
+event = {"args": args, "prompt": prompt}
+if prompt_file:
+    event["prompt_mode"] = stat.S_IMODE(prompt_file.stat().st_mode)
+events = Path(os.environ["FAKE_WATCH_EVENTS"])
+index = len(events.read_text().splitlines()) + 1 if events.exists() else 1
+with events.open("a") as file:
+    file.write(json.dumps(event) + "\n")
+release = os.environ.get("FAKE_WATCH_RELEASE")
+while release and not Path(release).exists():
+    time.sleep(0.02)
+resuming = "resume" in args[:1] or "--resume" in args
+if resuming and os.environ.get("FAKE_EXPIRED"):
+    print("Session unavailable", file=sys.stderr)
+    sys.exit(1)
+if os.environ.get("FAKE_FAILURE"):
+    print(os.environ["SYNC_API_KEY"], file=sys.stderr)
+    sys.exit(7)
+session = f"{name}-session-{index}"
+summary = "Applied accepted edits and replied to open threads."
+message = "FINELEAF_SUMMARY: " + summary
+if name == "codex":
+    print(json.dumps({"type":"thread.started", "thread_id": session}))
+    print(json.dumps({"type":"item.completed", "item":{"type":"agent_message", "text": message}}))
+    print(json.dumps({"type":"turn.completed"}))
+elif name == "claude":
+    print(json.dumps({"type":"result", "session_id": session, "result": message}))
+else:
+    print(json.dumps({"session_id": session, "summary": summary + " " + os.environ["SYNC_API_KEY"]}))
+"""
+
+
+class WatchUnitTests(unittest.TestCase):
+    def test_exec_never_times_out_and_does_not_use_a_shell(self):
+        process = subprocess.CompletedProcess([], 0, '{"type":"thread.started","thread_id":"session-1"}')
+        with patch.object(watch.subprocess, "run", return_value=process) as run:
+            result = watch.execute("codex", [], "Review prompt", {"session_id": "session-0"})
+        self.assertEqual(result.session_id, "session-1")
+        self.assertEqual(run.call_args.args[0][:4], ["codex", "exec", "resume", "session-0"])
+        self.assertEqual(run.call_args.kwargs["input"], "Review prompt")
+        self.assertIsNone(run.call_args.kwargs["timeout"])
+        self.assertIs(run.call_args.kwargs["shell"], False)
+
+    def test_transient_backoff_is_capped_and_recovers(self):
+        action = Mock(side_effect=[urllib.error.URLError("offline")] * 5 + ["recovered"])
+        stop = Mock()
+        stop.is_set.return_value = stop.wait.return_value = False
+        self.assertEqual(watch.with_retry(action, stop, 15, once=False), "recovered")
+        self.assertEqual([call.args[0] for call in stop.wait.call_args_list], [15, 30, 60, 60, 60])
+
+    def test_completion_receipt_survives_a_failed_report(self):
+        client = Mock()
+        client.request.side_effect = [urllib.error.URLError("offline"), {"ok": True}]
+        args = argparse.Namespace(runner="codex", cmd=None, interval=1, once=True,
+                                  pull_out=Path("data/live_pull.json"))
+        watcher = watch.Watcher(args, client, Path("paper.config.json"), ROOT / "AGENTS.md")
+        with tempfile.TemporaryDirectory() as temporary:
+            receipt = Path(temporary) / "pending-id.json"
+            body = {"status": "completed", "claimedAt": "2026-01-01T00:00:00.000Z", "summary": "Published"}
+            watch.write_json(receipt, body, private=True)
+            with self.assertRaises(urllib.error.URLError):
+                watcher.report(receipt)
+            self.assertEqual(json.loads(receipt.read_text()), body)
+            watcher.report(receipt)
+            self.assertFalse(receipt.exists())
+        self.assertEqual(client.request.call_args.args, ("/api/sync/flushes/pending-id/complete", body))
 
 
 class DoctorTests(unittest.TestCase):
@@ -192,7 +284,7 @@ A complete first paragraph exercises publication through the combined command li
         snapshot = self.root / "backup.json"
         self.run_cli("db-export", snapshot)
         self.assertEqual(stat.S_IMODE(snapshot.stat().st_mode), 0o600)
-        self.assertEqual(json.loads(snapshot.read_text())["schemaVersion"], 1)
+        self.assertEqual(json.loads(snapshot.read_text())["schemaVersion"], 2)
         self.run_cli("push-paper", "--apply", "fixture-comment")
         self.assertEqual(self.read_api("/api/state")["comments"], [])
         self.run_cli("db-import", snapshot)
@@ -223,6 +315,130 @@ A complete first paragraph exercises publication through the combined command li
         self.run_cli("user", "delete", "Local Editor")
         failure = self.run_cli("user", "delete", "Local Editor", success=False)
         self.assertIn("unambiguous account", failure.stderr)
+
+    def start_watcher_workspace(self, runner):
+        binary = self.root / runner
+        binary.write_text("#!" + sys.executable + "\n" + FAKE_RUNNER, encoding="utf-8")
+        binary.chmod(0o700)
+        env_path = str(self.root) + os.pathsep + os.environ.get("PATH", "")
+        self.events_path = self.root / "runner_events.jsonl"
+        self.env.update(SYNC_API_KEY="fixture-private-key", PATH=env_path, FAKE_WATCH_EVENTS=str(self.events_path))
+        self.start("none")
+        self.owner_token = self.post_api("/api/auth/guest", {"username": "Watcher Owner"})["token"]
+
+    def post_api(self, path, body, token=None):
+        headers = {"Content-Type": "application/json"}
+        if token:
+            headers["Authorization"] = "Bearer " + token
+        request = urllib.request.Request(self.url + path, data=json.dumps(body).encode(), headers=headers)
+        with urllib.request.urlopen(request, timeout=4) as response:
+            return json.load(response)
+
+    def queue_flush(self, note):
+        return self.post_api("/api/flushes", {"note": note}, self.owner_token)["flush"]
+
+    def runner_events(self):
+        return [json.loads(line) for line in self.events_path.read_text().splitlines()]
+
+    def context(self):
+        return json.loads((self.root / "data/watch_state.json").read_text())
+
+    def test_watch_codex_sessions_rotate_and_bootstrap_private_memory(self):
+        self.start_watcher_workspace("codex")
+        self.run_cli("watch", "--once")
+        self.assertFalse(self.events_path.exists())
+        options = ("watch", "--once", "--max-turns", "2", "--config", "paper.config.json")
+        for note in ["First edit", "Second edit", "Rotate session", "Use fresh session"]:
+            flush = self.queue_flush(note)
+            self.run_cli(*options, *(("--fresh",) if note == "Use fresh session" else ()))
+            result = self.read_api("/api/state")["lastFlush"]
+            self.assertEqual(result["id"], flush["id"])
+            self.assertEqual(result["status"], "completed")
+            self.assertEqual(result["summary"], "Applied accepted edits and replied to open threads.")
+        first, second, rotated, fresh = self.runner_events()
+        self.assertEqual(first["args"][:2], ["exec", "--json"])
+        self.assertEqual(second["args"][:3], ["exec", "resume", "codex-session-1"])
+        self.assertEqual(rotated["args"][:2], first["args"][:2])
+        self.assertEqual(fresh["args"][:2], first["args"][:2])
+        self.assertIn('approval_policy="never"', second["args"])
+        self.assertIn("sandbox_workspace_write.network_access=true", second["args"])
+        self.assertIn("AGENTS.md", first["prompt"])
+        self.assertIn("Second edit", second["prompt"])
+        self.assertNotIn("Recent watcher history", second["prompt"])
+        self.assertIn("Applied accepted edits", rotated["prompt"])
+        self.assertIn("Recent watcher history", fresh["prompt"])
+        self.assertEqual(self.context()["session_id"], "codex-session-4")
+        self.assertEqual(self.context()["turn_count"], 1)
+        for name in ["watch_state.json", "watch_memory.md", "live_pull.json"]:
+            self.assertEqual(stat.S_IMODE((self.root / "data" / name).stat().st_mode), 0o600)
+
+    def test_watch_claude_retries_an_expired_session_once_and_reports_failure(self):
+        self.start_watcher_workspace("claude")
+        self.queue_flush("Bootstrap Claude")
+        self.run_cli("watch", "--runner", "claude", "--once")
+        self.env["FAKE_EXPIRED"] = "true"
+        self.queue_flush("Resume Claude")
+        self.run_cli("watch", "--runner", "claude", "--once")
+        first, expired, retry = self.runner_events()
+        self.assertEqual(first["args"][:-1], ["-p", "--output-format", "json"])
+        self.assertEqual(expired["args"][:-1], ["-p", "--resume", "claude-session-1", "--output-format", "json"])
+        self.assertEqual(retry["args"][:-1], first["args"][:-1])
+        self.assertIn("Applied accepted edits", retry["prompt"])
+        self.assertEqual(self.context()["session_id"], "claude-session-3")
+
+        self.env["FAKE_FAILURE"] = "true"
+        flush = self.queue_flush("Retry should fail")
+        self.run_cli("watch", "--runner", "claude", "--once")
+        self.assertEqual(len(self.runner_events()), 5)
+        failed = self.read_api("/api/state")["lastFlush"]
+        self.assertEqual((failed["id"], failed["status"]), (flush["id"], "failed"))
+        self.assertIn("status 7", failed["summary"])
+        memory = (self.root / "data/watch_memory.md").read_text()
+        self.assertIn("failed, exit 7", memory)
+        self.assertNotIn(self.env["SYNC_API_KEY"], memory)
+
+    def test_watch_custom_expands_arguments_safely_and_supports_session_ids(self):
+        self.start_watcher_workspace("custom-runner")
+        pull = self.root / "request files" / "pull $(touch WATCH_INJECTED).json"
+        cmd = shlex.join(["custom-runner", "{prompt_file}", "{pull_file}", "{flush_id}",
+                          "{session_id}", "memory={memory_file}"])
+        switches = ("watch", "--runner", "custom", "--cmd", cmd, "--once", "--pull-out", pull)
+        first = self.queue_flush("Use a custom runner")
+        self.run_cli(*switches)
+        second = self.queue_flush("Use its session")
+        self.run_cli(*switches)
+        initial, resumed = self.runner_events()
+        self.assertEqual(initial["args"][1:4], [str(pull), first["id"], ""])
+        self.assertEqual(resumed["args"][1:4], [str(pull), second["id"], "custom-runner-session-1"])
+        self.assertEqual(resumed["args"][-1], "memory=" + str(self.root / "data/watch_memory.md"))
+        self.assertEqual(resumed["prompt_mode"], 0o600)
+        self.assertFalse(Path(resumed["args"][0]).exists())
+        self.assertFalse((self.root / "WATCH_INJECTED").exists())
+        self.assertEqual(json.loads(pull.read_text())["activeFlush"]["id"], second["id"])
+        summary = self.read_api("/api/state")["lastFlush"]["summary"]
+        self.assertTrue(summary.endswith("[redacted]"))
+        self.assertNotIn(self.env["SYNC_API_KEY"], summary)
+
+    def test_watch_sigterm_finishes_the_current_flush_then_exits(self):
+        self.start_watcher_workspace("codex")
+        release = self.root / "finish-run"
+        self.env["FAKE_WATCH_RELEASE"] = str(release)
+        flush = self.queue_flush("Finish this request before shutdown")
+        process = subprocess.Popen([sys.executable, str(CLI), "watch", "--interval", "0.05"],
+                                   cwd=self.root, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(self.stop, process)
+        deadline = time.monotonic() + 5
+        while not self.events_path.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(self.events_path.exists())
+        process.terminate()
+        self.assertEqual(self.read_api("/api/state")["activeFlush"]["status"], "running")
+        release.touch()
+        stdout, stderr = process.communicate(timeout=5)
+        self.assertEqual(process.returncode, 0, stderr)
+        self.assertIn(b"completed", stdout)
+        self.assertEqual(self.read_api("/api/state")["lastFlush"]["id"], flush["id"])
+        self.assertEqual(self.context()["turn_count"], 1)
 
     def test_cli_requires_an_explicit_sync_key_or_token(self):
         result = self.run_cli("pull", success=False)

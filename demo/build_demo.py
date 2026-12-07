@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DEMO = ROOT / "demo"
 SITE = ROOT / "site"
 CLI = ROOT / "src" / "cli"
-CORE = ("anchors.mjs", "http.mjs", "mutate.mjs", "paper.mjs", "roles.mjs", "roles.json", "sync.mjs")
+CORE = ("anchors.mjs", "flushes.mjs", "http.mjs", "mutate.mjs", "paper.mjs", "roles.mjs", "roles.json", "sync.mjs")
 
 sys.path.insert(0, str(CLI))
 from latex_parser import load_config, write_json

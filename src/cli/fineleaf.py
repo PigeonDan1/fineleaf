@@ -16,6 +16,7 @@ import urllib.parse
 import urllib.request
 
 import latexml_adapter
+import watch
 from latex_parser import add_build_flags, build as build_builtin, load_config, write_json
 
 
@@ -265,6 +266,7 @@ def main():
     build_parser.add_argument("--layout", choices=["auto", "single", "double"], default="auto")
     pull = commands.add_parser("pull", help="download the current review state")
     pull.add_argument("--out", type=Path, default=Path("data/live_pull.json"))
+    watch.add_arguments(commands.add_parser("watch", help="run a local agent when the owner queues a flush"))
     push = commands.add_parser("push-paper", help="publish a paper and archive applied threads")
     push.add_argument("--apply", default="", metavar="ID1,ID2")
     push.add_argument("--paper", type=Path, help="publish prebuilt JSON instead of rebuilding")
@@ -335,6 +337,8 @@ def main():
         state = client.request("/api/state")
         write_json(args.out, state, private=True)
         print(f"Version {state['version']} · {len(state['comments'])} comments · {args.out}")
+    elif args.command == "watch":
+        watch.run(args, client, config_path, ROOT / "AGENTS.md")
     elif args.command == "push-paper":
         if args.paper:
             paper = read_json(args.paper)

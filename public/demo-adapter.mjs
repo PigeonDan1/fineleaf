@@ -1,10 +1,11 @@
 import { InputError, json, readBody, sha256 } from './core/http.mjs';
+import { demoFlush, isActiveFlush } from './core/flushes.mjs';
 import { mutate } from './core/mutate.mjs';
 import { paperBlocks } from './core/paper.mjs';
 import { identity } from './core/roles.mjs';
 import { checkOverlap } from './core/sync.mjs';
 
-const storageKey = 'fineleaf_demo_state_v1';
+const storageKey = 'fineleaf_demo_state_v2';
 const defaultUser = 'You';
 const demoUser = username => ({username, role:'owner', actorId:'demo'});
 
@@ -18,7 +19,7 @@ async function loadSeed() {
   const text = await (await asset('./demo_threads.json', {cache: 'reload'})).text();
   const seedHash = await sha256(text);
   const { version, comments, history = [] } = JSON.parse(text);
-  return { version, comments, history, username: defaultUser, seedHash };
+  return { version, comments, history, flushes: [], username: defaultUser, seedHash };
 }
 
 let seed;
@@ -37,7 +38,7 @@ async function readState() {
     try {
       const state = JSON.parse(stored);
       if (state?.seedHash === currentSeed.seedHash && Number.isSafeInteger(state.version) && Array.isArray(state.comments) &&
-          Array.isArray(state.history) && typeof state.username === 'string') return state;
+          Array.isArray(state.history) && Array.isArray(state.flushes) && typeof state.username === 'string') return state;
     } catch {}
   }
   const fresh = structuredClone(currentSeed);
@@ -114,9 +115,19 @@ async function handle(request, pathname) {
     const user = demoUser(state.username);
     if (read && ['/api/state', '/api/comments'].includes(pathname)) {
       return json({ok: true, version: state.version, paperHash: hash, comments: state.comments,
+        activeFlush: state.flushes.find(isActiveFlush) ?? null,
+        lastFlush: state.flushes.find(flush => !isActiveFlush(flush)) ?? null,
         onlineUsers: [...new Set([state.username, 'Alice', 'Bob'])], ...identity(user)});
     }
     if (read && pathname === '/api/history') return json({ok: true, entries: state.history});
+    if (/^\/api\/(sync\/)?flushes(?:\/|$)/.test(pathname)) {
+      const body = method === 'POST' && request.body ? await readBody(request, 16_384) : {};
+      const result = demoFlush(state, method, pathname, user, body);
+      if (result) {
+        if (!read) saveState(state);
+        return result;
+      }
+    }
     if (!/^\/api\/comments(?:\/|$)/.test(pathname)) throw new InputError('ERR_ROUTE', 'Unknown API endpoint', 404);
 
     const body = ['POST', 'PATCH'].includes(method) ? await readBody(request, 1_500_000) : {};

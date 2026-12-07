@@ -1,4 +1,5 @@
 import { paperBlocks, validId } from './paper.mjs';
+import { flushState, flushStateQueries, restoreFlushes, unpackFlush } from './flushes.mjs';
 import { decode64, encode64, fail, sha256, unhex } from './http.mjs';
 import { pdfStatements, checkMap } from './pdf.mjs';
 import { isRole } from './roles.mjs';
@@ -34,18 +35,20 @@ export async function initialize(db, seedPaper, seedComments = []) {
   await db.batch(statements);
 }
 
-export async function readState(db, includePaper = false) {
-  const [meta, roots, replies] = await db.batch([
+export async function readState(db, { includePaper = false, flushDetails } = {}) {
+  const [meta, roots, replies, active, last] = await db.batch([
     db.prepare(`SELECT version, ${snapshotEpoch} AS epoch, hash AS paperHash ${includePaper ? ',document' : ''}
       FROM review_revision LEFT JOIN review_paper USING(id) WHERE review_revision.id=1`),
     db.prepare('SELECT payload FROM review_comments WHERE archived=0 ORDER BY rowid'),
     db.prepare(`SELECT r.comment_id,r.payload FROM review_replies r JOIN review_comments c
       ON c.id=r.comment_id WHERE c.archived=0 ORDER BY r.rowid`),
+    ...(flushDetails === undefined ? [] : flushStateQueries(db)),
   ]);
   const comments = roots.results.map(row => ({...JSON.parse(row.payload), replies: []}));
   const byId = new Map(comments.map(c => [c.id, c]));
   for (const r of replies.results) byId.get(r.comment_id).replies.push(JSON.parse(r.payload));
-  return { ...meta.results[0], comments };
+  return { ...meta.results[0], comments,
+    ...(active && flushState(active.results[0], last.results[0], flushDetails)) };
 }
 
 // Read the revision and one active thread from the same SQLite snapshot.
@@ -108,7 +111,7 @@ export async function commit(db, state, statements, entries) {
 }
 
 export async function exportSnapshot(db) {
-  const [revision, paper, comments, replies, audit, users, pdf, chunks] = await db.batch([
+  const [revision, paper, comments, replies, audit, users, pdf, chunks, flushes] = await db.batch([
     db.prepare('SELECT version FROM review_revision WHERE id=1'),
     db.prepare('SELECT document,hash,updated_at FROM review_paper WHERE id=1'),
     db.prepare('SELECT payload,archived FROM review_comments ORDER BY rowid'),
@@ -117,6 +120,7 @@ export async function exportSnapshot(db) {
     db.prepare('SELECT * FROM review_users ORDER BY rowid'),
     db.prepare('SELECT hash,sync_map FROM review_pdf WHERE id=1'),
     db.prepare('SELECT hex(data) AS data FROM review_pdf_chunks ORDER BY part'),
+    db.prepare('SELECT * FROM review_flushes ORDER BY rowid'),
   ]);
   const p = paper.results[0], f = pdf.results[0];
   const data = f && new Uint8Array(chunks.results.reduce((size, row) => size + row.data.length / 2, 0));
@@ -128,23 +132,25 @@ export async function exportSnapshot(db) {
     }
   }
   return {
-    schemaVersion: 1, revision: revision.results[0].version,
+    schemaVersion: 2, revision: revision.results[0].version,
     paper: p ? { ...p, document: JSON.parse(p.document) } : null,
     comments: comments.results.map(row => ({ ...JSON.parse(row.payload), archived: Boolean(row.archived) })),
     replies: replies.results.map(row => ({ commentId: row.comment_id, ...JSON.parse(row.payload) })),
     audit: audit.results.map(row => ({ id: row.id, entry: JSON.parse(row.entry) })),
     users: users.results,
+    flushes: flushes.results.map(unpackFlush),
     pdf: f ? { hash: f.hash, syncMap: JSON.parse(f.sync_map), data: encode64(data) } : null,
   };
 }
 
 export async function importSnapshot(db, snapshot) {
-  const { schemaVersion, revision, paper, comments, replies, audit, users, pdf } = snapshot;
+  const { schemaVersion, revision, paper, comments, replies, audit, users, pdf, flushes } = snapshot;
   const invalid = () => fail('ERR_SNAPSHOT', 'Invalid Fineleaf snapshot');
-  if (schemaVersion !== 1 || !Number.isSafeInteger(revision) || revision < 0 ||
+  if (schemaVersion !== 2 || !Number.isSafeInteger(revision) || revision < 0 ||
       ![comments, replies, audit, users].every(Array.isArray)) invalid();
-  const writes = ['replies', 'comments', 'audit', 'paper', 'pdf', 'pdf_chunks', 'presence']
+  const writes = ['replies', 'comments', 'audit', 'paper', 'pdf', 'pdf_chunks', 'presence', 'flushes']
     .map(table => db.prepare('DELETE FROM review_' + table));
+  writes.push(...restoreFlushes(db, flushes, revision, invalid));
   function insert(sql, rows) {
     for (const row of rows) writes.push(db.prepare(sql).bind(...row));
   }

@@ -97,6 +97,11 @@
       </div>
 
       <div class="topbar-right">
+        <button type="button" id="btn-flush" class="btn-ghost flush-button" aria-haspopup="dialog" hidden>
+          <span id="flush-label" data-i18n="flush"></span>
+          <span id="flush-badge" class="flush-badge"></span>
+        </button>
+        <span id="flush-status" class="flush-status" role="status" hidden></span>
         <button type="button" id="btn-history" class="icon-btn" data-i18n-title="history" data-i18n-aria-label="history">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5v5h5"/><path d="M3.5 10a8.5 8.5 0 1 1 .8 6"/><path d="M12 7v5l3.5 2"/></svg>
         </button>
@@ -300,6 +305,24 @@
     </div>
   </div>
 
+  <dialog id="flush-dialog" class="auth-card workspace-dialog" aria-labelledby="flush-heading">
+    <h2 id="flush-heading" data-i18n="flush"></h2>
+    <p id="flush-counts" class="flush-counts"></p>
+    <p id="flush-dialog-status" class="flush-status" role="status" hidden></p>
+    <p id="flush-result" class="flush-result" hidden></p>
+    <form id="flush-form">
+      <div id="flush-note-field" class="field">
+        <label for="flush-note" data-i18n="flushNote"></label>
+        <textarea id="flush-note" rows="3" maxlength="2000"></textarea>
+      </div>
+      <p id="flush-error" class="auth-error" role="alert" hidden></p>
+      <div class="workspace-dialog-actions">
+        <button type="button" id="flush-close" class="btn-ghost" data-i18n="close"></button>
+        <button type="button" id="flush-cancel" class="btn-ghost" data-i18n="flushCancel" hidden></button>
+        <button type="submit" id="flush-submit" class="btn-primary" data-i18n="flushSubmit"></button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="share-links-dialog" class="auth-card workspace-dialog" aria-labelledby="share-links-heading">
     <h2 id="share-links-heading" data-i18n="shareLinks"></h2>
     <div id="share-links-list" class="share-links-list"></div>

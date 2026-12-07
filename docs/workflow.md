@@ -57,6 +57,24 @@ python3 src/cli/fineleaf.py reply c-105 \
 
 Unchanged blocks retain exact offsets; moved blocks re-locate via surrounding context (`prefix`/`suffix`); genuinely rewritten open targets are surfaced cleanly as **Source changed** (`orphaned`) so nothing silently misaligns.
 
+### Owner-triggered sync
+
+Start a watcher in the local paper workspace. Configure the paper, local compiler, and [sync credentials](auth-and-sync.md#sync-authentication) before starting it.
+
+```bash
+python3 src/cli/fineleaf.py watch
+```
+
+In the web workspace, choose **Flush**. The dialog shows how many accepted edits and open threads the request will include. You can also write an instruction to send with the request or queue an instruction on its own. The toolbar shows when the request is queued or running. The owner can cancel a queued request and see the last result in the dialog.
+
+The watcher claims one request at a time. Before each run it writes the current review state to `data/live_pull.json` and passes the runner the thread IDs captured when the owner clicked **Flush**. The runner checks that the threads are still eligible, applies accepted edits locally, compiles the paper, publishes the updates, and replies to relevant open threads.
+
+The watcher defaults to Codex. Use `--runner claude` for Claude or give a local executable to `--runner custom --cmd 'review-agent {prompt_file} {pull_file}'`. A custom command can also use `{flush_id}`, `{session_id}`, and `{memory_file}`. Fineleaf substitutes the placeholders in separate arguments after splitting the command. The executable can return a JSON object with `session_id` and `summary` on standard output.
+
+By default, Codex and Claude resume the last session. Use `--fresh` to start a new session on each flush or `--max-turns N` to rotate after N turns. New sessions receive recent history from `data/watch_memory.md`. Fineleaf keeps that history and `data/watch_state.json` private in the paper workspace. If an attempt to resume fails before the runner reports completion, the watcher refreshes the review state and retries once in a new session.
+
+Set `--interval 5` to poll every five seconds, `--once` to check the queue once, `--pull-out PATH` to change the pulled-state file, or `--config PATH` to choose the paper configuration. Agent runs have no deadline. On Ctrl+C or SIGTERM, a running agent can finish and report its result before the watcher exits. If reporting is interrupted, restarting the watcher retries the saved completion.
+
 ---
 
 ## Choosing a manuscript parser

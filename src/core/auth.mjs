@@ -1,4 +1,5 @@
 import { decode64, encode64, encoder, fail, sha256 } from './http.mjs';
+import { flushSchemaIsCurrent } from './flushes.mjs';
 import { formatShareFragment, identity, isRole, roles, shareRoles } from './roles.mjs';
 import { snapshotEpoch } from './store.mjs';
 
@@ -20,7 +21,7 @@ const roleCheck = `,roleTEXTNOTNULLDEFAULT'reviewer'CHECK(roleIN(${roles.map(rol
 const ownerIndex = "CREATEUNIQUEINDEXreview_users_single_ownerONreview_users(role)WHERErole='owner'";
 const unsupportedSchema = () => fail('ERR_SCHEMA_UNSUPPORTED', 'Initialize a database with the current Fineleaf schema', 503);
 
-export async function requireUserSchema(db) {
+export async function requireCurrentSchema(db) {
   const { results } = await db.prepare(`SELECT name, sql FROM sqlite_master WHERE tbl_name='review_users'
     AND name IN ('review_users', 'review_users_single_owner')`).all();
   const definitions = new Map(results.map(({ name, sql }) => [name, sql?.replace(/\s+/g, '')]));
@@ -31,7 +32,7 @@ export async function requireUserSchema(db) {
   if (![...userFields, 'password_hash'].every(name => columnNames.has(name))) unsupportedSchema();
   const invalid = await db.prepare(`SELECT 1 FROM review_users
     WHERE role IS NULL OR role NOT IN (${roles.map(() => '?').join(',')}) LIMIT 1`).bind(...roles).first();
-  if (invalid) unsupportedSchema();
+  if (invalid || !await flushSchemaIsCurrent(db)) unsupportedSchema();
 }
 
 export async function settings(env) {
@@ -176,6 +177,7 @@ async function tokenResult(env, { authMode, passcodeVersions }, user) {
 export async function authenticate(request, env, { authMode, passcodeVersions }) {
   const key = request.headers.get('X-Sync-Key'), actor = text(request.headers.get('X-Sync-Actor')).slice(0, 40);
   if (env.SYNC_API_KEY && await constantEqual(key, env.SYNC_API_KEY)) {
+    if (/[\p{Cc}]/u.test(actor)) fail('ERR_USERNAME', 'Invalid display name');
     const username = actor || 'Fineleaf Sync';
     return { username, role: 'owner', actorId: 'sync:' + username, sync: true };
   }

@@ -1,4 +1,5 @@
-import { adminUsers, authenticate, login, publicSettings, requireUserSchema, settings, shareLinks } from './auth.mjs';
+import { adminUsers, authenticate, login, publicSettings, requireCurrentSchema, settings, shareLinks } from './auth.mjs';
+import { flushRoute } from './flushes.mjs';
 import { InputError, fail, json, readBody, sha256 } from './http.mjs';
 import { mutate } from './mutate.mjs';
 import { emptyPaper, paperBlocks } from './paper.mjs';
@@ -49,7 +50,7 @@ export function createApp({ seedPaper, seedComments = [], staticAsset = () => nu
       return await staticAsset(pathname, request, env) ?? new Response('Not found', { status: 404 });
     }
     const db = env.DB;
-    await requireUserSchema(db);
+    await requireCurrentSchema(db);
     await initialize(db, seedPaper, seedComments);
     if (method === 'GET' && pathname === '/api/health') {
       const counts = await db.prepare(`SELECT COUNT(*) AS comments, COUNT(*) FILTER (
@@ -75,6 +76,8 @@ export function createApp({ seedPaper, seedComments = [], staticAsset = () => nu
     if (/^\/api\/(admin|db|sync)\//.test(pathname) && !canManageWorkspace(user.role)) {
       fail('ERR_FORBIDDEN', 'Workspace owner access is required', 403);
     }
+    const flush = await flushRoute(db, request, pathname, user);
+    if (flush) return flush;
     if (method === 'GET' && pathname === '/api/admin/share-links') {
       if (user.sync) fail('ERR_FORBIDDEN', 'Sign in as the workspace owner to view share links', 403);
       return json(shareLinks(config));
@@ -100,9 +103,11 @@ export function createApp({ seedPaper, seedComments = [], staticAsset = () => nu
         'X-Paper-Hash': row?.hash ?? await sha256(document) } });
     }
     if (method === 'GET' && ['/api/state', '/api/comments'].includes(pathname)) {
-      const [state, onlineUsers] = await Promise.all([readState(db), presence(db, user)]);
-      const { version, paperHash, comments } = state;
-      return json({ ok: true, version, paperHash, comments, onlineUsers, ...identity(user) });
+      const [state, onlineUsers] = await Promise.all([
+        readState(db, { flushDetails: canManageWorkspace(user.role) }), presence(db, user),
+      ]);
+      const { version, paperHash, comments, activeFlush, lastFlush } = state;
+      return json({ ok: true, version, paperHash, comments, activeFlush, lastFlush, onlineUsers, ...identity(user) });
     }
     if (method === 'GET' && pathname === '/api/history') {
       const { results } = await db.prepare('SELECT entry FROM review_audit ORDER BY id DESC LIMIT 200').all();
@@ -119,7 +124,8 @@ export function createApp({ seedPaper, seedComments = [], staticAsset = () => nu
       ['open', 'accepted'].includes(body.status);
 
     for (let attempt = 0; attempt < 5; attempt++) {
-      const state = threadId && !activating ? await readThread(db, decodeURIComponent(threadId)) : await readState(db, true);
+      const state = threadId && !activating ? await readThread(db, decodeURIComponent(threadId)) :
+        await readState(db, { includePaper: true });
       const paper = state.document ? JSON.parse(state.document) : emptyPaper;
       const before = structuredClone(state.comments);
       let result;

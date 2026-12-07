@@ -60,6 +60,8 @@ The owner can copy Author and Reviewer `#code=` links using **Share Links**. See
 
 ## Step 4: Ongoing Polishing Loop
 
+Run `python3 src/cli/fineleaf.py watch` in the configured paper workspace to process requests from the owner's **Flush** button. The default runner is Codex. To use Claude, pass `--runner claude`. The watcher resumes its local session across requests, saves a private history for new sessions, and reports results in the web workspace. See [Owner-triggered sync](../../docs/workflow.md#owner-triggered-sync).
+
 On each review cycle:
 1. `python3 src/cli/fineleaf.py pull` → inspect `data/live_pull.json`.
 2. Apply `accepted` suggestions to local `.tex` files; keep track of applied comment IDs.
