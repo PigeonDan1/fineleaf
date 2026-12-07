@@ -298,7 +298,7 @@ export function demoFlush(state, method, pathname, user, body) {
   if (method === 'POST' && pathname === claimPath) {
     const attempt = claimAttempt(body);
     if (current?.status !== 'queued') {
-      const replay = attempt && current?.claimedBy === user.username &&
+      const replay = attempt && current?.status === 'running' &&
         state.history.some(e => e.action === 'claim_flush' && e.flushId === current.id &&
           e.ts === current.claimedAt && e.attempt === attempt);
       return json({ok: true, flush: replay ? current : null});

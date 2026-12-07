@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { openDatabase } from '../src/adapters/sqlite.mjs';
 import { createApp } from '../src/core/app.mjs';
+import { demoFlush } from '../src/core/flushes.mjs';
 import { paperBlocks, plain } from '../src/core/paper.mjs';
 import { describe } from '../src/core/anchors.mjs';
 import { formatShareFragment, parseShareFragment } from '../src/core/roles.mjs';
@@ -679,6 +680,18 @@ test('Retrying a lost claim response returns the same running flush without anot
   assert.deepEqual(await expect(await call(claim, { token, body: { attempt } })), first);
   assert.equal((await expect(await sync(claim, { body: { attempt: crypto.randomUUID() } }))).flush, null);
   assert.equal((await expect(await sync('/api/history'))).entries.filter(e => e.action === 'claim_flush').length, 1);
+
+  const demoState = { version: 0, comments: [], history: [], flushes: [] };
+  const owner = { username: 'Original Owner', role: 'owner', actorId: 'demo' };
+  await expect(demoFlush(demoState, 'POST', '/api/flushes', owner, { note: 'Demo publish' }), 201);
+  const demoAttempt = crypto.randomUUID();
+  const demoFirst = await expect(demoFlush(demoState, 'POST', claim, owner, { attempt: demoAttempt }));
+  assert.equal(demoFirst.flush.status, 'running');
+  assert.deepEqual(await expect(demoFlush(demoState, 'POST', claim, { ...owner, username: 'Renamed Owner' },
+    { attempt: demoAttempt })), demoFirst);
+  assert.equal((await expect(demoFlush(demoState, 'POST', claim, owner,
+    { attempt: crypto.randomUUID() }))).flush, null);
+  assert.equal(demoState.history.filter(e => e.action === 'claim_flush').length, 1);
 });
 
 test('Flush snapshots round-trip queued and terminal work and release imported running claims', async t => {

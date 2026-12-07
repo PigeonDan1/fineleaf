@@ -604,7 +604,12 @@ A complete first paragraph exercises publication through the combined command li
         self.assertEqual(self.read_api("/api/state")["lastFlush"]["status"], "failed")
 
     def test_gitignore_covers_root_and_nested_watcher_directories(self):
-        for candidate in ("data/watch/hash/watch_memory.md", "examples/paper/data/watch/hash/watch_memory.md"):
+        for candidate in (
+            "data/watch/hash/watch_memory.md",
+            "examples/paper/data/watch/hash/watch_memory.md",
+            "data/watch_state.json",
+            "examples/paper/data/watch_state.json",
+        ):
             with self.subTest(candidate=candidate):
                 result = subprocess.run(["git", "check-ignore", "--no-index", "--quiet", candidate], cwd=ROOT)
                 self.assertEqual(result.returncode, 0, candidate)
