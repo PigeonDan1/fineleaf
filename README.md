@@ -34,7 +34,7 @@ Fineleaf keeps **LaTeX editing and compilation** right beside your paper reposit
 
 ## Agent-First Deployment
 
-Fineleaf ships with **[AGENTS.md](./AGENTS.md)** and **[fineleaf-deploy](./skills/fineleaf-deploy/SKILL.md)**. Paste this prompt into your coding agent:
+Paste this prompt into your coding agent:
 
 ```text
 Clone https://github.com/whk-sjtu/fineleaf.git (or open my existing checkout) and follow AGENTS.md to deploy a Fineleaf review site for my paper.

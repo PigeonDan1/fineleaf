@@ -349,14 +349,17 @@ async function captureFrames(session, directory, act) {
   return totalFrames;
 }
 
-async function openWorkspace(browser, url, contextOptions, captureZoom = 1) {
+async function openWorkspace(browser, url, contextOptions, captureZoom = 1, {
+  sizes = {toc:175, pdf:360, text:620, notes:365},
+  fitPdfWidth = true,
+} = {}) {
   const context = await browser.newContext({locale:'en-US', ...contextOptions});
   try {
-    await context.addInitScript(() => {
+    await context.addInitScript(sizes => {
       localStorage.setItem('fineleaf_layout_v1', JSON.stringify({sizes:{
-        'desktop-toc-pdf-text-notes': {toc:175, pdf:360, text:620, notes:365},
+        'desktop-toc-pdf-text-notes': sizes,
       }}));
-    });
+    }, sizes);
     const page = await context.newPage();
     page.setDefaultTimeout(7000);
     const errors = [];
@@ -374,8 +377,10 @@ async function openWorkspace(browser, url, contextOptions, captureZoom = 1) {
       /* The custom scroll thumbs use viewport coordinates and shift under capture zoom. */
       #demo-ribbon, .scroll-thumb { display: none !important; }
     `});
-    // Use the full PDF page width for the fixed recording layout.
-    await page.locator('#pdf-fit-width').evaluate(button => button.click());
+    if (fitPdfWidth) {
+      // Use the full PDF page width for the fixed recording layout.
+      await page.locator('#pdf-fit-width').evaluate(button => button.click());
+    }
     await page.locator('#pdf-pages canvas').first().waitFor();
     await page.locator('#pdf-pages .pdf-highlight').first().waitFor();
     const session = await context.newCDPSession(page);
@@ -420,8 +425,15 @@ async function record(browser, url, clip, step, scratch) {
 async function capturePreview(browser, url, scratch) {
   const {context, page, errors} = await openWorkspace(browser, url, {
     viewport, deviceScaleFactor:2,
-  }, 0.91);
+  }, 1, {
+    sizes: {toc:205, pdf:554, text:720, notes:420},
+    fitPdfWidth: false,
+  });
   try {
+    const toolbar = page.locator('#pdf-toolbar');
+    await toolbar.waitFor({state:'visible'});
+    assert.equal(await page.locator('#pdf-zoom').inputValue(), '135%');
+    assert.equal(await page.locator('#pdf-lock-horizontal').getAttribute('aria-pressed'), 'true');
     await page.locator('#toc-nav a[href="#subsec-6.1"]').click();
     await waitForPdfHighlight(page, 'p-subsec-6.1-2');
     const thread = page.locator(card('d-res-1'));
@@ -433,7 +445,8 @@ async function capturePreview(browser, url, scratch) {
     const table = page.locator('#table-2');
     await scrollTo(table, '#paper-stage', 16);
     await waitForPdfHighlight(page, 'p-subsec-6.1-2');
-    await pause(450);
+    await toolbar.hover();
+    await pause(300);
     const sentence = await page.locator('#paper-body [data-comment-id="d-res-1"]').all();
     assert.ok(sentence.length, 'The preview must show the highlighted Section 6.1 sentence.');
     for (const [paneSelector, locators] of [
