@@ -71,7 +71,7 @@ def copy_frontend(output):
     for source in sorted(public.iterdir()):
         if source.is_dir() and source.name in runtime_directories:
             shutil.copytree(source, output / source.name)
-        elif source.is_file() and source.suffix in {".js", ".mjs", ".html", ".css"}:
+        elif source.is_file() and source.suffix in {".js", ".mjs", ".html", ".css", ".svg"}:
             shutil.copy2(source, output / source.name)
     core = output / "core"
     core.mkdir()

@@ -135,11 +135,12 @@ export function pdfViewer({fetchPdfMap, fetchPdfBytes, isReady, getPaperHash}) {
   }
 
   function pdfAnchor(blocks, focus) {
-    let best, bestScore = Infinity;
+    let best, bestFloat;
     const top = pane.scrollTop, bottom = top + pane.clientHeight;
     const pageDistance = pages.map(({el}) => Math.max(0, el.offsetTop - focus, focus - el.offsetTop - el.clientHeight));
     for (const {id, el, entry} of blocks) {
-      if (isFloat(entry) || entry.type === 'footnote') continue;
+      if (entry.type === 'footnote') continue;
+      const floating = isFloat(entry);
       const parts = pieces(entry);
       const total = parts.reduce((sum, p) => sum + p.height, 0);
       let previous = 0;
@@ -154,15 +155,17 @@ export function pdfViewer({fetchPdfMap, fetchPdfBytes, isReady, getPaperHash}) {
           const otherColumn = twoColumns(part.region.page) && (right <= .53 || left >= .47) &&
             regionColumn(part.region) !== column;
           const score = gap + (otherColumn ? pane.clientHeight : 0);
-          if (!best || pageGap < best.pageGap || (pageGap === best.pageGap && score < bestScore)) {
-            bestScore = score;
-            best = {id, el, pageGap, fraction: (previous + clamp(focus - part.top, 0, part.height)) / total};
+          const current = floating ? bestFloat : best;
+          if (!current || pageGap < current.pageGap || (pageGap === current.pageGap && score < current.score)) {
+            const candidate = {id, el, pageGap, score, fraction: (previous + clamp(focus - part.top, 0, part.height)) / total};
+            if (floating) bestFloat = candidate;
+            else best = candidate;
           }
         }
         previous += part.height;
       }
     }
-    return best;
+    return best && (!bestFloat || best.pageGap <= bestFloat.pageGap) ? best : bestFloat;
   }
 
   function syncPanes(bounds, paper) {
@@ -173,13 +176,13 @@ export function pdfViewer({fetchPdfMap, fetchPdfBytes, isReady, getPaperHash}) {
       for (const el of group.children) {
         const id = el.dataset.blockId || el.id;
         const entry = map.blocks[id] || destinations.get(id);
-        if (entry) blocks.push({id, el, entry});
+        if (entry) blocks.push({id, el: el === references ? references.querySelector('h2') || references : el, entry});
       }
     }
     const textFocus = paper.top + paper.height * .31;
     const pdfOffset = bounds.height * .37;
     const fromPdf = lastSource === pane;
-    let anchor, nearest = Infinity;
+    let anchor, floatAnchor;
     if (fromPdf) {
       anchor = pdfAnchor(blocks, pane.scrollTop + pdfOffset);
       if (anchor) {
@@ -197,14 +200,17 @@ export function pdfViewer({fetchPdfMap, fetchPdfBytes, isReady, getPaperHash}) {
         if (!highlights.has(region.page)) highlights.set(region.page, []);
         highlights.get(region.page).push({id, region, floating});
       }
-      if (!fromPdf && !floating) {
+      if (!fromPdf && entry.type !== 'footnote') {
         const gap = Math.max(0, rect.top - textFocus, textFocus - rect.bottom);
-        if (gap < nearest) {
-          nearest = gap;
-          anchor = {...block, fraction: (textFocus - rect.top) / Math.max(1, rect.height)};
+        const current = floating ? floatAnchor : anchor;
+        if (!current || gap < current.gap) {
+          const candidate = {...block, gap, fraction: (textFocus - rect.top) / Math.max(1, rect.height)};
+          if (floating) floatAnchor = candidate;
+          else anchor = candidate;
         }
       }
     }
+    anchor ||= floatAnchor;
     if (anchor) {
       lastAnchor = anchor.id;
       if (!fromPdf) follow(pane, pdfPosition(anchor.entry, anchor.fraction) - pdfOffset);

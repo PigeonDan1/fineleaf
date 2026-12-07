@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Fineleaf — Threaded Review for Human–Agent Paper Polishing</title>
   <meta name="description" content="Open-source (MIT) collaborative workspace for human–agent LaTeX paper polishing with synchronized PDF review and inline KaTeX previews." />
-  <link rel="icon" href="data:," />
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet" />
@@ -138,14 +138,11 @@
       <div class="container">
         <div class="deploy-card" id="deploy-card">
           <div class="deploy-head">
-            <div class="deploy-title-group">
-              <h2 id="deploy-title"><span aria-hidden="true">🤖</span> Deploy via Agent</h2>
-              <span class="deploy-meta">AGENTS.md · Codex · Claude Code · Gemini CLI · Cursor</span>
-            </div>
+            <h2 id="deploy-title"><span aria-hidden="true">🤖</span> Deploy via Agent</h2>
             <button type="button" id="copy-agent-prompt" class="copy-prompt-btn">Copy Prompt</button>
           </div>
           <p class="deploy-lead">
-            Paste this prompt into your coding agent — it checks your local setup, asks your hosting and auth preferences, and deploys Fineleaf for your paper.
+            Paste this prompt into your coding agent to configure and deploy Fineleaf for your paper.
           </p>
           <pre id="agent-prompt" class="agent-prompt"><code>Clone https://github.com/whk-sjtu/fineleaf.git (or open my existing checkout) and follow AGENTS.md to deploy a Fineleaf review site for my paper.
 First run `python3 src/cli/fineleaf.py doctor --json` to detect Node, PyMuPDF, and installed LaTeX compilers, then ask me concisely about:
@@ -154,12 +151,6 @@ First run `python3 src/cli/fineleaf.py doctor --json` to detect Node, PyMuPDF, a
 3. Paths to my main .tex, .bib/.bbl, .aux, and compiled PDF (plus which LaTeX compiler option I want if none is installed locally)
 
 Then configure paper.config.json, verify the parsed paper and PDF map, start or deploy the server, push the paper + PDF, and set up .env for ongoing review sync.</code></pre>
-          <p class="deploy-foot">
-            Prefer manual setup? See the
-            <a href="https://github.com/whk-sjtu/fineleaf#30-second-quickstart" target="_blank" rel="noopener">30-Second Quickstart ↗</a>
-            and
-            <a href="https://github.com/whk-sjtu/fineleaf#documentation" target="_blank" rel="noopener">Deployment Guides ↗</a>.
-          </p>
         </div>
       </div>
     </section>

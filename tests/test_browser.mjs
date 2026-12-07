@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import { startServer } from '../src/adapters/node.mjs';
 import { launchChromium, serveSite, site, sitePrefix } from '../demo/browser.mjs';
@@ -13,13 +13,16 @@ const demoPath = join(site, 'demo');
 const verifyDir = process.env.FINELEAF_VERIFY_DIR;
 const runFile = promisify(execFile);
 const ffmpeg = process.env.FFMPEG || '/usr/bin/ffmpeg';
+const demoStorageKey = 'fineleaf_demo_state_v1';
 
 if (!existsSync(join(demoPath, 'paper.pdf'))) throw Error('Run npm run build:demo before the browser tests.');
 const readDemo = name => readFile(join(demoPath, name));
-const [paper, map, pdf, seed] = await Promise.all([
+const [paper, map, pdf, seedText] = await Promise.all([
   readDemo('paper_data.json').then(JSON.parse), readDemo('pdf_map.json').then(JSON.parse),
-  readDemo('paper.pdf'), readDemo('demo_threads.json').then(JSON.parse),
+  readDemo('paper.pdf'), readDemo('demo_threads.json'),
 ]);
+const seed = JSON.parse(seedText);
+const seedHash = createHash('sha256').update(seedText).digest('hex');
 const browser = await launchChromium();
 const syncKey = randomUUID(), passcode = randomUUID(), inviteCode = randomUUID(), password = randomUUID();
 
@@ -111,6 +114,44 @@ async function countIs(page, selector, expected) {
     [selector, expected]);
 }
 
+async function checkFavicon(page) {
+  await countIs(page, 'link[rel="icon"][type="image/svg+xml"][href="./favicon.svg"]', 1);
+  const url = new URL('./favicon.svg', page.url()).href;
+  const response = await page.request.get(url);
+  assert.equal(response.status(), 200, url);
+  assert.equal(response.headers()['content-type'], 'image/svg+xml', url);
+}
+
+function readDemoState(page) {
+  return page.evaluate(key => JSON.parse(localStorage.getItem(key)), demoStorageKey);
+}
+
+async function checkStaleDemoState(page, url) {
+  const stale = {version:seed.version, comments:[{...seed.comments[0], id:'stale-old'}],
+    history:[], username:'Old visitor'};
+  await page.addInitScript(({key, stale}) => {
+    if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify(stale));
+  }, {key:demoStorageKey, stale});
+
+  async function assertSeedRestored() {
+    await countIs(page, '.comment-card', seed.comments.length);
+    assert.deepEqual(await readDemoState(page), {
+      version:seed.version, comments:seed.comments, history:seed.history || [], username:'You', seedHash,
+    });
+    assert.equal(await page.locator('.comment-card[data-comment-id="stale-old"]').count(), 0);
+  }
+
+  await page.goto(url);
+  await assertSeedRestored();
+  await visible(page, '#pdf-pages canvas');
+  await page.evaluate(({key, stale}) => localStorage.setItem(key, JSON.stringify(stale)), {
+    key:demoStorageKey, stale:{...stale, seedHash:'0'.repeat(64)},
+  });
+  await page.reload();
+  await assertSeedRestored();
+  console.log('PASS demo seed: legacy storage and a mismatched hash restore all five curated threads');
+}
+
 async function checkMath(page) {
   const math = await page.evaluate(() => {
     const body = document.querySelector('#paper-body');
@@ -167,8 +208,10 @@ async function checkLanding(start) {
   }
   await checkedPage(async page => {
     const playsH264 = await openLanding(page);
+    await checkFavicon(page);
     assert.equal(await page.locator('body').evaluate(el => getComputedStyle(el).backgroundColor),
       'rgb(246, 245, 241)');
+    await countIs(page, '.hero-action-stack a', 3);
     for (const selector of [demoLink, deployLink, 'a.hero-github', '#copy-agent-prompt']) {
       await visible(page, selector);
     }
@@ -284,6 +327,111 @@ async function checkPaperStructure(page) {
   });
   assert.ok(order.paper && order.references >= 0 && order.references < order.appendix, JSON.stringify(order));
   console.log('PASS paper structure: four academic tables, Table 2 partial rule, References before Attention Visualizations in paper and TOC');
+}
+
+async function checkPdfScrollSync(page) {
+  await visible(page, '#pdf-pages canvas');
+  await page.evaluate(() => document.fonts.ready);
+
+  async function scrollTo(target, {fromPdf = false, fraction = .5} = {}) {
+    const samples = await target.evaluate(async (el, {fromPdf, fraction}) => {
+      const pdf = document.querySelector('#pdf-pane');
+      const text = document.querySelector('#paper-stage');
+      const source = fromPdf ? pdf : text;
+      const offset = source.clientHeight * (fromPdf ? .37 : .31);
+      const rect = el.getBoundingClientRect();
+      const top = source.scrollTop + rect.top + fraction * rect.height - source.getBoundingClientRect().top - offset;
+      // Give the scrolled pane control when switching between Text and PDF.
+      source.dispatchEvent(new WheelEvent('wheel', {deltaY: Math.sign(top - source.scrollTop) || 1}));
+      source.scrollTo({top, behavior:'instant'});
+
+      await new Promise(requestAnimationFrame);
+      const samples = [];
+      for (let frame = 0; frame < 4; frame++) {
+        await new Promise(requestAnimationFrame);
+        const focus = pdf.scrollTop + pdf.clientHeight * .37;
+        const pdfPage = [...pdf.querySelectorAll('.pdf-page')].find(page =>
+          page.offsetTop <= focus && focus < page.offsetTop + page.clientHeight);
+        samples.push({page: Number(pdfPage?.dataset.page), anchor: pdf.dataset.anchor,
+          pdfTop: pdf.scrollTop, textTop: text.scrollTop});
+      }
+      return samples;
+    }, {fromPdf, fraction});
+    const [first, ...rest] = samples;
+    for (const sample of rest) assert.deepEqual(sample, first, `Scroll sync should settle for ${target}`);
+    return first;
+  }
+
+  async function textToPdf(target, pageNumber, anchor) {
+    const state = await scrollTo(target);
+    assert.equal(state.page, pageNumber, `PDF page for ${target}`);
+    assert.equal(state.anchor, anchor, `Scroll anchor for ${target}`);
+    return state;
+  }
+
+  const text = selector => page.locator(selector);
+  const pdf = number => page.locator(`.pdf-page[data-page="${number}"]`);
+  const section = 'subsubsec-3.2.1';
+  await textToPdf(text(`[id="${section}"]`), 4, section);
+  await textToPdf(text('#eq-1'), 4, 'eq-1');
+  const textOnFigure = await scrollTo(text('#figure-2'));
+  assert.equal(textOnFigure.page, 4);
+  assert.equal(map.blocks[textOnFigure.anchor]?.type, 'paragraph');
+  const mixedPage = [];
+  for (const fraction of [.22, .25, .28]) {
+    const state = await scrollTo(pdf(4), {fromPdf:true, fraction});
+    assert.equal(state.page, 4);
+    assert.equal(map.blocks[state.anchor]?.type, 'paragraph');
+    mixedPage.push(state.anchor);
+  }
+  assert.equal(new Set(mixedPage).size, 1, `Prose anchor should stay steady over Figure 2: ${mixedPage}`);
+
+  const heading = await textToPdf(text('#paper-references h2'), 10, 'references');
+  const references = [];
+  let previous = heading;
+  for (const [number, pageNumber] of [[4, 10], [5, 11], [20, 11], [24, 11], [25, 12], [38, 12]]) {
+    const item = text('#paper-references .ref-item').nth(number - 1);
+    const state = await textToPdf(item, pageNumber, await item.getAttribute('id'));
+    assert.ok(state.pdfTop > previous.pdfTop, `PDF should advance at reference [${number}]`);
+    references.push(`[${number}] ${state.page}/${state.anchor}`);
+    previous = state;
+  }
+
+  await textToPdf(text('#sec-attention-visualizations'), 13, 'sec-attention-visualizations');
+  const figure3 = await textToPdf(text('#figure-3'), 13, 'sec-attention-visualizations');
+  const figure4 = await textToPdf(text('#figure-4'), 14, 'figure-4');
+  const figure5 = await textToPdf(text('#figure-5'), 15, 'figure-5');
+  const footnotes = await textToPdf(text('#paper-footnotes'), 15, 'figure-5');
+  assert.ok(footnotes.textTop > figure5.textTop, 'Text should scroll from Figure 5 into the footnotes');
+
+  for (const number of [14, 15]) {
+    const id = `figure-${number - 10}`;
+    const state = await scrollTo(pdf(number), {fromPdf:true});
+    assert.equal(state.page, number);
+    assert.equal(state.anchor, id);
+    assert.ok(await text(`#${id}`).evaluate(el => {
+      const pane = document.querySelector('#paper-stage').getBoundingClientRect();
+      const focus = pane.top + pane.height * .31;
+      const rect = el.getBoundingClientRect();
+      return rect.top <= focus && focus <= rect.bottom;
+    }), `Text should follow PDF page ${number} to ${id}`);
+  }
+
+  // A shorter pane lets the footnotes fill the viewport below Figure 5.
+  await page.setViewportSize({width:1440, height:500});
+  const lastFigure = await textToPdf(text('#figure-5'), 15, 'figure-5');
+  const notesOnly = await scrollTo(text('#paper-footnotes'), {fraction:1});
+  assert.ok(await text('#figure-5').evaluate(el => el.getBoundingClientRect().bottom <=
+    document.querySelector('#paper-stage').getBoundingClientRect().top), 'Figure 5 should be above the Text pane');
+  assert.ok(notesOnly.textTop > lastFigure.textTop);
+  assert.equal(notesOnly.page, lastFigure.page);
+  assert.equal(notesOnly.anchor, lastFigure.anchor);
+  assert.equal(notesOnly.pdfTop, lastFigure.pdfTop, 'PDF position should stay fixed in the footnotes');
+
+  console.log(`PASS Text to PDF. Section 3.2.1 4/${section}, Equation (1) 4/eq-1, Figure 2 4/${textOnFigure.anchor}`);
+  console.log(`PASS References. Heading 10/references, ${references.join(', ')}`);
+  console.log(`PASS Text to PDF. Appendix heading 13/sec-attention-visualizations, Figure 3 ${figure3.page}/${figure3.anchor}, Figure 4 ${figure4.page}/${figure4.anchor}, Figure 5 ${figure5.page}/${figure5.anchor}, footnotes alone ${notesOnly.page}/${notesOnly.anchor}`);
+  console.log(`PASS PDF to Text. 14/figure-4, 15/figure-5, steady prose over Figure 2 on 4/${mixedPage[0]}`);
 }
 
 async function checkSeededQuotes(page) {
@@ -546,7 +694,13 @@ try {
     if (existsSync(join(site, 'index.html'))) await checkLanding(start);
     await checkedPage(async page => {
       await page.goto(start + 'demo/');
+      await checkPdfScrollSync(page);
+    }, {viewport:{width:1440, height:900}});
+    await checkedPage(async page => {
+      await checkStaleDemoState(page, start + 'demo/');
       assert.equal(new URL(page.url()).pathname, '/fineleaf/demo/');
+      await checkFavicon(page);
+      console.log('PASS landing and demo favicons: relative icon links, HTTP 200 and image/svg+xml');
       for (const selector of panes) await visible(page, selector);
       await visible(page, '#pdf-pages canvas');
       await visible(page, '#pdf-pages .pdf-highlight');
@@ -594,6 +748,9 @@ try {
       await postNote(page, plainBlock, plainPhrase, 'Static selection');
       await page.reload();
       await page.getByText('Static selection', {exact:true}).waitFor();
+      const editedState = await readDemoState(page);
+      assert.equal(editedState.seedHash, seedHash);
+      assert.ok(editedState.comments.some(comment => comment.title === 'Static selection'));
       await page.locator('#btn-lang').click();
       await textIs(page, '#btn-toggle-notes', '批注');
       await page.reload();
@@ -609,10 +766,11 @@ try {
       await textIs(page, '#toast', 'Demo restored');
       await countIs(page, '.comment-card', 5);
       await countIs(page, accepted, 1);
-      const state = await page.evaluate(() => JSON.parse(localStorage.getItem('fineleaf_demo_state_v1')));
+      const state = await readDemoState(page);
       assert.deepEqual(state.comments, seed.comments);
       assert.deepEqual(state.history, seed.history || []);
       assert.equal(state.version, seed.version);
+      assert.equal(state.seedHash, seedHash);
       await noOverflow(page, workspace);
     }, {viewport:{width:1440, height:900}, permissions:['clipboard-read','clipboard-write'], locale:'zh-CN'});
     console.log('PASS static /fineleaf/demo/ 1440×900: 4 panes, canvas and highlights, 5 anchored threads, 1 seeded acceptance, display equation accept and undo, footnote, persistence, export, reset');

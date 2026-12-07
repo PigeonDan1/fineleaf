@@ -13,8 +13,10 @@ async function asset(path, options) {
 }
 
 async function loadSeed() {
-  const { version, comments, history = [] } = await (await asset('./demo_threads.json', {cache: 'reload'})).json();
-  return { version, comments, history, username: defaultUser };
+  const text = await (await asset('./demo_threads.json', {cache: 'reload'})).text();
+  const seedHash = await sha256(text);
+  const { version, comments, history = [] } = JSON.parse(text);
+  return { version, comments, history, username: defaultUser, seedHash };
 }
 
 let seed;
@@ -27,15 +29,18 @@ const getPaper = () => paperPromise ??= asset('./paper_data.json').then(async re
 });
 
 async function readState() {
+  const currentSeed = await (seed ??= loadSeed());
   const stored = localStorage.getItem(storageKey);
   if (stored) {
     try {
       const state = JSON.parse(stored);
-      if (Number.isSafeInteger(state?.version) && Array.isArray(state.comments) &&
+      if (state?.seedHash === currentSeed.seedHash && Number.isSafeInteger(state.version) && Array.isArray(state.comments) &&
           Array.isArray(state.history) && typeof state.username === 'string') return state;
     } catch {}
   }
-  return structuredClone(await (seed ??= loadSeed()));
+  const fresh = structuredClone(currentSeed);
+  saveState(fresh);
+  return fresh;
 }
 
 function saveState(state) {

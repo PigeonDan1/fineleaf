@@ -11,9 +11,8 @@ An open-source (MIT), self-hosted collaborative workspace for refining LaTeX man
 
 [![Project Page](https://img.shields.io/badge/Project_Page-Overview-0f172a?style=flat-square)](https://whk-sjtu.github.io/fineleaf/)
 [![Live Demo](https://img.shields.io/badge/Live_Demo-Launch_Now-2563eb?style=flat-square)](https://whk-sjtu.github.io/fineleaf/demo/)
+[![Deployment: Agent First](https://img.shields.io/badge/Deployment-Agent_First-4f46e5?style=flat-square)](#-agent-first-deployment)
 [![License: MIT](https://img.shields.io/badge/License-MIT-059669?style=flat-square)](./LICENSE)
-
-[**Project Page**](https://whk-sjtu.github.io/fineleaf/) · [**Live Demo**](https://whk-sjtu.github.io/fineleaf/demo/) · [**Agent-First Deployment**](#-agent-first-deployment) · [**30-Second Quickstart**](#-30-second-quickstart) · [**Docs**](#-documentation)
 
 <br />
 
@@ -35,9 +34,7 @@ Fineleaf keeps **LaTeX editing and compilation** right beside your paper reposit
 
 ## Agent-First Deployment
 
-Fineleaf ships with **[AGENTS.md](./AGENTS.md)** and **[fineleaf-deploy](./skills/fineleaf-deploy/SKILL.md)** so a coding agent can inspect your environment, configure parsing, deploy the service, and run review syncs interactively.
-
-Paste this prompt into **Codex**, **Claude Code**, **Gemini CLI**, or **Cursor**:
+Fineleaf ships with **[AGENTS.md](./AGENTS.md)** and **[fineleaf-deploy](./skills/fineleaf-deploy/SKILL.md)**. Paste this prompt into your coding agent:
 
 ```text
 Clone https://github.com/whk-sjtu/fineleaf.git (or open my existing checkout) and follow AGENTS.md to deploy a Fineleaf review site for my paper.

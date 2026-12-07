@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { link, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { launchChromium, serveSite, site, sitePrefix } from './browser.mjs';
@@ -14,6 +14,7 @@ const zoom = 1.25;
 const fps = 30;
 const duration = 11.5;
 const media = join(site, 'media');
+const previewOnly = process.argv.slice(2).includes('--preview-only');
 const attentionLink = '#toc-nav a[href="#subsubsec-3.2.1"]';
 const attention = '#paper-body [data-block-id="p-subsubsec-3.2.1-1"]';
 const card = id => `.comment-card[data-comment-id="${id}"]`;
@@ -414,32 +415,46 @@ async function record(browser, url, clip, step, scratch) {
   console.log(`Recorded step ${step} (${clip.name})`);
 }
 
-async function capturePreview(browser, url, path) {
+async function capturePreview(browser, url, scratch) {
   const {context, page, errors} = await openWorkspace(browser, url, {
     viewport, deviceScaleFactor:2,
   }, 0.91);
   try {
-    await jumpToAttention(page);
-    const thread = page.locator(card('d-attn-1'));
+    await page.locator('#toc-nav a[href="#subsec-6.1"]').click();
+    await waitForPdfHighlight(page, 'p-subsec-6.1-2');
+    const thread = page.locator(card('d-res-1'));
+    const quoteMath = thread.locator('.cc-quote .katex').first();
     await thread.locator('.cc-title').click();
-    await thread.locator('.cc-quote .katex').waitFor();
+    await quoteMath.waitFor();
     await pause(650);
     await scrollTo(thread, '#margin-canvas', 20);
-    await scrollTo(page.locator('#eq-1'), '#paper-stage', 16);
-    await page.locator('#figure-2 img').evaluateAll(images => Promise.all(images.map(img => img.decode())));
-    await waitForPdfHighlight(page, 'eq-1');
+    const table = page.locator('#table-2');
+    await scrollTo(table, '#paper-stage', 16);
+    await waitForPdfHighlight(page, 'p-subsec-6.1-2');
     await pause(450);
-    for (const locator of [page.locator('#eq-1'), page.locator('#figure-2'),
-      thread.locator('.cc-quote .katex').first()]) {
-      const box = await locator.boundingBox();
-      assert.ok(box && box.y >= 52 && box.y + box.height <= 1140,
-        `The preview must show ${locator} in the workspace.`);
+    const sentence = await page.locator('#paper-body [data-comment-id="d-res-1"]').all();
+    assert.ok(sentence.length, 'The preview must show the highlighted Section 6.1 sentence.');
+    for (const [paneSelector, locators] of [
+      ['#paper-stage', [table, ...sentence]],
+      ['#margin-canvas', [thread, thread.locator('.cc-head .cc-author-ai'), quoteMath,
+        thread.locator('[data-accept-source="r-res-2"]')]],
+    ]) {
+      const pane = await page.locator(paneSelector).boundingBox();
+      assert.ok(pane, `The preview must show ${paneSelector}.`);
+      for (const locator of locators) {
+        const box = await locator.boundingBox();
+        assert.ok(box && box.x >= Math.max(0, pane.x) && box.y >= Math.max(0, pane.y) &&
+          box.x + box.width <= Math.min(viewport.width, pane.x + pane.width) &&
+          box.y + box.height <= Math.min(viewport.height, pane.y + pane.height),
+          `The preview must show ${locator} fully inside ${paneSelector}: ${JSON.stringify({box, pane})}.`);
+      }
     }
-    const retina = join(dirname(path), 'preview-retina.png');
+    const retina = join(scratch, 'preview-retina.png');
     await page.screenshot({path:retina});
     await run(ffmpeg, [
       '-hide_banner', '-loglevel', 'error', '-i', retina,
-      '-vf', `scale=${viewport.width}:${viewport.height}:flags=lanczos`, '-frames:v', '1', '-threads', '1', path,
+      '-vf', `scale=${viewport.width}:${viewport.height}:flags=lanczos`, '-frames:v', '1', '-threads', '1',
+      join(scratch, 'preview.png'),
     ]);
     assert.deepEqual(errors, [], 'Unexpected browser errors during preview capture');
   } finally {
@@ -448,23 +463,24 @@ async function capturePreview(browser, url, path) {
 }
 
 if (!existsSync(join(site, 'demo', 'paper.pdf'))) throw Error('Run npm run build:demo before recording.');
-await mkdir(media, {recursive: true});
-const scratch = await mkdtemp(join(media, '.recording-'));
+const clipsToRecord = previewOnly ? [] : clips;
+if (!previewOnly) await mkdir(media, {recursive: true});
+const scratch = await mkdtemp(join(previewOnly ? site : media, '.recording-'));
 try {
   const browser = await launchChromium();
   try {
     const server = await serveSite();
     try {
       const url = `http://127.0.0.1:${server.address().port}${sitePrefix}demo/?lang=en`;
-      for (const [index, clip] of clips.entries()) await record(browser, url, clip, index + 1, scratch);
-      await capturePreview(browser, url, join(scratch, 'preview.png'));
+      for (const [index, clip] of clipsToRecord.entries()) await record(browser, url, clip, index + 1, scratch);
+      await capturePreview(browser, url, scratch);
     } finally {
       await new Promise(done => server.close(done));
     }
   } finally {
     await browser.close();
   }
-  for (const [index] of clips.entries()) {
+  for (const [index] of clipsToRecord.entries()) {
     for (const extension of ['mp4', 'png']) {
       const file = `step-${index + 1}.${extension}`;
       await rename(join(scratch, file), join(media, file));
