@@ -1167,7 +1167,7 @@ mark.ann-mark.is-active,
   width: 16px;
   height: 16px;
   background: transparent;
-  color: #1e293b;
+  color: #3730a3;
   border-color: transparent;
   border-radius: 0;
 }
@@ -1176,6 +1176,22 @@ mark.ann-mark.is-active,
   height: 14px;
   display: block;
 }
+.avatar-ai[data-provider="gemini"] { color: #1d4ed8; }
+.avatar-ai[data-provider="openai"] { color: #111827; }
+.avatar-ai[data-provider="claude"] { color: #c2410c; }
+.avatar-ai[data-provider="grok"] { color: #0f172a; }
+.avatar-ai[data-provider="muse"] { color: #7e22ce; }
+.avatar-ai[data-provider="deepseek"] { color: #3730a3; }
+.avatar-ai[data-provider="qwen"] { color: #5b21b6; }
+.avatar-ai[data-provider="kimi"] { color: #0369a1; }
+.avatar-ai[data-provider="llama"] { color: #1e40af; }
+.avatar-ai[data-provider="mistral"] { color: #a16207; }
+.avatar-ai[data-provider="glm"] { color: #0f766e; }
+.avatar-ai[data-provider="minimax"] { color: #be185d; }
+.avatar-ai[data-provider="doubao"] { color: #0e7490; }
+.avatar-ai[data-provider="cursor"] { color: #18181b; }
+.avatar-ai[data-provider="copilot"] { color: #15803d; }
+.avatar-ai[data-provider="generic"] { color: #3730a3; }
 .cc-tags { display: flex; align-items: center; justify-content: flex-end; gap: 4px; flex-wrap: wrap; }
 .pill { font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 99px; }
 .pill-cat { background: #f3f4f6; color: #4b5563; font-weight: 500; }
@@ -2000,10 +2016,47 @@ mark.ann-mark.is-active,
   padding: 0;
 }
 
-.workspace-dialog { max-width: min(400px, calc(100vw - 32px)); }
-.workspace-dialog::backdrop { background: rgba(15, 23, 42, 0.34); }
-.workspace-dialog h2 { font-size: 17px; margin: 0 0 16px; }
+.workspace-dialog {
+  max-width: min(400px, calc(100vw - 32px));
+  max-height: min(86dvh, 720px);
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+}
+.workspace-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+.workspace-dialog::backdrop {
+  background: rgba(15, 23, 42, 0.34);
+  backdrop-filter: blur(2px);
+}
+.workspace-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 16px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.workspace-dialog-head h2 {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+.workspace-dialog-body {
+  padding: 14px 16px 16px;
+  overflow-y: auto;
+  flex: 1 1 auto;
+  min-height: 0;
+}
 .workspace-dialog-actions { display: flex; justify-content: flex-end; margin-top: 16px; }
+#flush-dialog .workspace-dialog-actions[hidden] { display: none; }
 .flush-button {
   display: inline-flex;
   align-items: center;
@@ -2060,14 +2113,18 @@ mark.ann-mark.is-active,
   width: min(320px, calc(100vw - 16px));
   max-width: calc(100vw - 16px);
   max-height: calc(100dvh - 16px);
-  overflow-y: auto;
-  padding: 14px 16px;
+  overflow: hidden;
+  padding: 0;
   background: var(--bg-surface);
   color: var(--text-main);
-  border: 1px solid var(--border);
-  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
   box-shadow: var(--shadow-md);
   transition: opacity var(--motion), translate var(--motion), display 180ms allow-discrete;
+}
+.flush-popover[open] {
+  display: flex;
+  flex-direction: column;
 }
 .flush-popover:not([open]) { display: none; }
 @starting-style {
@@ -2076,7 +2133,9 @@ mark.ann-mark.is-active,
     translate: 0 -4px;
   }
 }
-.flush-popover h2 { font-size: 14px; font-weight: 650; margin: 0 0 6px; }
+.flush-popover .workspace-dialog-head { padding: 10px 14px; }
+.flush-popover .workspace-dialog-head h2 { font-size: 14px; font-weight: 650; }
+.flush-popover .workspace-dialog-body { padding: 12px 14px 14px; }
 .flush-counts, .flush-result { margin: 0 0 10px; font-size: 12.5px; color: var(--text-muted); }
 .flush-result { overflow-wrap: anywhere; }
 #flush-dialog-status { width: fit-content; margin: 0 0 10px; }
@@ -2122,17 +2181,7 @@ mark.ann-mark.is-active,
 /* User Management Modal */
 .users-dialog {
   max-width: min(560px, calc(100vw - 32px));
-  max-height: min(86dvh, 720px);
-  overflow-y: auto;
 }
-.users-dialog-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 8px;
-}
-.users-dialog-head h2 { margin: 0; }
 .users-section-title {
   margin: 0 0 10px;
   font-size: 12px;

@@ -387,6 +387,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     clearShareDialog();
     restoreFocusToMenuButton();
   });
+  $('share-links-close').addEventListener('click', () => shareDialog.close());
 
   $('btn-share-links').addEventListener('click', async event => {
     const button = event.currentTarget;
@@ -542,6 +543,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     $('flush-note-field').hidden = !!status;
     $('flush-submit').hidden = !!status;
     $('flush-cancel').hidden = status !== 'queued';
+    $('flush-actions').hidden = status === 'running';
     for (const id of ['flush-submit', 'flush-cancel', 'flush-note']) $(id).disabled = !!flushRequest;
     positionFlushPopover();
   }
@@ -655,6 +657,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     input.select();
   });
   $('name-cancel').addEventListener('click', () => nameDialog.close());
+  $('name-close').addEventListener('click', () => nameDialog.close());
   $('name-form').addEventListener('submit', async event => {
     event.preventDefault();
     if (nameSave.disabled || !auth) return;
@@ -955,7 +958,6 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     restoreFocusToMenuButton();
   });
   $('users-close').addEventListener('click', () => usersDialog.close());
-  $('users-close-x').addEventListener('click', () => usersDialog.close());
 
   $('btn-manage-users').addEventListener('click', async () => {
     if (config?.authMode !== 'accounts' || !canManageWorkspace(auth?.currentRole)) return;
@@ -1908,6 +1910,16 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     });
   }
 
+  function closeDialogOnBackdrop(dialog) {
+    const outside = e => {
+      if (e.target !== dialog || !dialog.open) return false;
+      const rect = dialog.getBoundingClientRect();
+      return e.clientX < rect.left || e.clientX > rect.right ||
+        e.clientY < rect.top || e.clientY > rect.bottom;
+    };
+    closeOnBackdrop(dialog, () => dialog.close(), outside);
+  }
+
   function buildCommentCard(c) {
     const isAi = c.author && c.author.type === 'ai';
     const isRootAccepted = c.status === 'accepted' && c.acceptedSource === 'root';
@@ -2631,6 +2643,9 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
   closeOnBackdrop(historyDrawer, () => { historyDrawer.hidden = true; });
   closeOnBackdrop(lightbox, () => { lightbox.hidden = true; });
   closeOnBackdrop(lightbox.firstElementChild, () => { lightbox.hidden = true; }, () => true);
+  closeDialogOnBackdrop(shareDialog);
+  closeDialogOnBackdrop(nameDialog);
+  closeDialogOnBackdrop(usersDialog);
 
   $('btn-download-pdf').addEventListener('click', async () => {
     const button = $('btn-download-pdf');

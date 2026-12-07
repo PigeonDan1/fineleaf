@@ -1007,6 +1007,8 @@ async function checkFlushUi(origin) {
     const open = comments.filter(comment => comment.status === 'open').length;
     await textIs(page, '#flush-badge', String(accepted + open));
     await page.locator('#btn-flush').click();
+    await visible(page, '#flush-dialog .workspace-dialog-head #flush-close.icon-btn');
+    assert.equal(await page.locator('#flush-actions').getByRole('button', {name:'Close', exact:true}).count(), 0);
     await textIs(page, '#flush-counts', `Accepted edits: ${accepted} · Open threads: ${open}`);
     await page.locator('#flush-note').fill('Publish the accepted revisions.');
     await page.locator('#flush-submit').click();
@@ -1725,6 +1727,17 @@ try {
 
       await targetRow.locator('select.user-role-select').selectOption('author');
       await textIs(page, '#toast', 'Role updated');
+      await visible(page, '#users-dialog .workspace-dialog-head #users-close.icon-btn');
+      await countIs(page, '#users-dialog .workspace-dialog-actions', 0);
+      await page.locator('#users-summary').click();
+      await visible(page, '#users-dialog[open]');
+      await page.mouse.click(8, 8);
+      await page.locator('#users-dialog').waitFor({state:'hidden'});
+      assert.equal(await page.evaluate(() => document.activeElement?.id), 'user-menu-btn');
+
+      await openUserMenu(page);
+      await page.locator('#btn-manage-users').click();
+      await visible(page, '#users-dialog');
       await page.locator('#users-close').click();
       await page.locator('#users-dialog').waitFor({state:'hidden'});
       assert.equal(await page.evaluate(() => document.activeElement?.id), 'user-menu-btn');
@@ -2042,12 +2055,44 @@ try {
       assert.equal(await page.locator('#btn-manage-users').isVisible(), false);
       await page.locator('#btn-share-links').click();
       const demoShareDialog = page.getByRole('dialog', {name:'Share Links'});
+      await visible(page, '#share-links-dialog .workspace-dialog-head #share-links-close.icon-btn');
+      await countIs(page, '#share-links-dialog .workspace-dialog-actions', 0);
+      await page.locator('#share-links-hint').click();
+      await visible(page, '#share-links-dialog[open]');
       await demoShareDialog.getByRole('button', {name:'Copy Author link'}).click();
       await textIs(page, '#toast', 'Share link copied');
       assert.equal(await page.evaluate(() => navigator.clipboard.readText()), start + 'demo/#code=demo-author');
       await demoShareDialog.getByRole('button', {name:'Copy Reviewer link'}).click();
       assert.equal(await page.evaluate(() => navigator.clipboard.readText()), start + 'demo/#code=demo-reviewer');
       await demoShareDialog.getByRole('button', {name:'Close', exact:true}).click();
+      assert.equal(await page.evaluate(() => document.activeElement?.id), 'user-menu-btn');
+
+      // Share Links and Edit Name dialogs dismiss on backdrop click (not drag-out) and support top-right close button
+      await openUserMenu(page);
+      await page.locator('#btn-share-links').click();
+      await visible(page, '#share-links-dialog[open]');
+      await page.mouse.click(8, 8);
+      await page.locator('#share-links-dialog').waitFor({state:'hidden'});
+      assert.equal(await page.evaluate(() => document.activeElement?.id), 'user-menu-btn');
+
+      await openUserMenu(page);
+      await page.locator('#btn-edit-name').click();
+      await visible(page, '#name-dialog .workspace-dialog-head #name-close.icon-btn');
+      await page.locator('#name-close').click();
+      await page.locator('#name-dialog').waitFor({state:'hidden'});
+      assert.equal(await page.evaluate(() => document.activeElement?.id), 'user-menu-btn');
+
+      await openUserMenu(page);
+      await page.locator('#btn-edit-name').click();
+      await visible(page, '#name-dialog[open]');
+      const nameBox = await page.locator('#name-input').boundingBox();
+      await page.mouse.move(nameBox.x + nameBox.width / 2, nameBox.y + nameBox.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(8, 8);
+      await page.mouse.up();
+      await visible(page, '#name-dialog[open]');
+      await page.mouse.click(8, 8);
+      await page.locator('#name-dialog').waitFor({state:'hidden'});
       assert.equal(await page.evaluate(() => document.activeElement?.id), 'user-menu-btn');
 
       // Demo collaborator chips show instant floating hover/focus tooltips & unified avatar colors
@@ -2088,12 +2133,12 @@ try {
         page.locator('.comment-card[data-comment-id="d-abs-1"] .reply-item .cc-avatar').first(),
         'Demo Alice collaborator/reply',
       );
-      for (const [commentId, provider, expectedAuthor] of [
-        ['d-abs-1', 'openai', 'GPT-6.2 Astra'],
-        ['d-eq-1', 'claude', 'Claude Opus 5.5'],
-        ['d-attn-1', 'gemini', 'Gemini 4 Neon'],
-        ['d-fn-1', 'gemini', 'Gemini 4 Neon'],
-        ['d-res-1', 'openai', 'GPT-6.2 Astra'],
+      for (const [commentId, provider, expectedAuthor, expectedColor] of [
+        ['d-abs-1', 'openai', 'GPT-6.2 Astra', 'rgb(17, 24, 39)'],
+        ['d-eq-1', 'claude', 'Claude Opus 5.5', 'rgb(194, 65, 12)'],
+        ['d-attn-1', 'gemini', 'Gemini 4 Neon', 'rgb(29, 78, 216)'],
+        ['d-fn-1', 'gemini', 'Gemini 4 Neon', 'rgb(29, 78, 216)'],
+        ['d-res-1', 'openai', 'GPT-6.2 Astra', 'rgb(17, 24, 39)'],
       ]) {
         const threadCard = page.locator(`.comment-card[data-comment-id="${commentId}"]`);
         await threadCard.locator('.cc-title').click();
@@ -2105,9 +2150,15 @@ try {
         assert.ok(box && box.width > 0 && box.height > 0, `Missing SVG box for ${commentId} (${provider})`);
         const badgeStyle = await badge.evaluate(el => {
           const cs = getComputedStyle(el);
-          return { bg: cs.backgroundColor, borderWidth: cs.borderTopWidth, borderColor: cs.borderTopColor };
+          return {
+            bg: cs.backgroundColor,
+            color: cs.color,
+            borderWidth: cs.borderTopWidth,
+            borderColor: cs.borderTopColor,
+          };
         });
         assert.equal(badgeStyle.bg, 'rgba(0, 0, 0, 0)', `${commentId} (${provider}) expected transparent background, got ${badgeStyle.bg}`);
+        assert.equal(badgeStyle.color, expectedColor, `${commentId} (${provider}) expected color ${expectedColor}, got ${badgeStyle.color}`);
         assert.ok(badgeStyle.borderWidth === '0px' || badgeStyle.borderColor === 'rgba(0, 0, 0, 0)',
           `${commentId} (${provider}) expected borderless/transparent border, got ${JSON.stringify(badgeStyle)}`);
         const names = await author.allInnerTexts();

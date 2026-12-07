@@ -52,7 +52,7 @@ Typography:
      - `#btn-download-pdf`: Clean download icon button (`title="Download PDF"`).
      - `#btn-lang`: Compact `EN / 中文` toggle button switching UI locale instantly without losing paper scroll or draft state.
      - `#collaborators`: Stacked overlapping 25px circular initials showing **other currently online collaborators** (never yourself) with deterministic pastel colors; hover or keyboard focus opens an instant viewport-clamped floating name tooltip (`#avatar-tooltip`).
-     - `#user-menu-btn` (`#user-menu-wrap`): Compact user avatar + display name + chevron trigger opening a WAI-ARIA `#user-menu` popover with full identity metadata (`#user-role-badge`, `#user-mode-badge`) and mode-/role-matched actions (`Edit name` across all modes, plus `Manage Users` in `accounts` for Owner, and `Share Links` / `Sign out` in `passcode` and `accounts`).
+     - `#user-menu-btn` (`#user-menu-wrap`): Compact user avatar + display name + chevron trigger opening a WAI-ARIA `#user-menu` popover with full identity metadata (`#user-role-badge`, `#user-mode-badge`) and mode-/role-matched actions (`Edit name` across all modes, plus `Manage Users` in `accounts` for Owner, and `Share Links` / `Sign out` in `passcode` and `accounts`). Modal workspace dialogs (`#share-links-dialog`, `#name-dialog`, `#users-dialog`) match the note editor window header style with a top-right `✕` close button (`icon-btn`), backdrop click-to-dismiss, and focus restoration.
 2. **Notes Pane Header & Flush Popover (`#margin-pane .margin-header`)**:
    - **Row 1 (`.margin-header-top`)**: Left `.margin-summary` (`NOTES` title + `#margin-count`), right `.margin-header-actions` holding Owner `#btn-flush` + `#flush-badge` (or collaborator `#flush-status` badge when active) and mobile sheet close button `#btn-close-sheet`.
    - **Row 2 (`.margin-navigation`)**: Left-aligned `#btn-first-pending` and `#btn-next-pending` navigation buttons.
@@ -92,7 +92,7 @@ On startup, a `#code=` fragment fills the passcode or signup invite field and sh
 
 Human avatars across `#user-avatar`, `#user-menu-avatar`, `#collaborators`, thread cards (`.cc-avatar`), and `#users-dialog` share a unified `.avatar` base and a deterministic 8-tone pastel palette (`data-avatar-tone="0".."7"`) keyed by normalized display name so every person keeps the same color everywhere in the workspace.
 
-When `author.type === 'ai'`, `.cc-author-ai` renders an inline geometric vendor SVG (`viewBox="0 0 24 24"`, zero external requests) on a clean transparent, borderless background in crisp neutral ink, matched by `author.name` and `author.model` against 15 preset providers (`gemini`, `openai`, `claude`, `grok`, `muse`, `deepseek`, `qwen`, `kimi`, `llama`, `mistral`, `glm`, `minimax`, `doubao`, `cursor`, `copilot`) plus a neutral nib-spark `generic` fallback (`AI Reviewer`) for unrecognized agent names. Human authors never receive vendor logos.
+When `author.type === 'ai'`, `.cc-author-ai` renders an inline geometric vendor SVG (`viewBox="0 0 24 24"`, zero external requests) on a clean transparent, borderless background in each vendor's brand color (crisp neutral dark ink `#111827` for OpenAI without a green badge), matched by `author.name` and `author.model` against 15 preset providers (`gemini`, `openai`, `claude`, `grok`, `muse`, `deepseek`, `qwen`, `kimi`, `llama`, `mistral`, `glm`, `minimax`, `doubao`, `cursor`, `copilot`) plus a `#3730a3` nib-spark `generic` fallback (`AI Reviewer`) for unrecognized agent names. Human authors never receive vendor logos.
 
 ---
 

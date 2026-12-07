@@ -327,84 +327,95 @@
   </div>
 
   <dialog id="flush-dialog" class="flush-popover" aria-labelledby="flush-heading">
-    <h2 id="flush-heading" data-i18n="flush"></h2>
-    <p id="flush-counts" class="flush-counts"></p>
-    <p id="flush-dialog-status" class="flush-status" role="status" hidden></p>
-    <p id="flush-result" class="flush-result" hidden></p>
-    <form id="flush-form">
-      <div id="flush-note-field" class="field">
-        <label for="flush-note" data-i18n="flushNote"></label>
-        <textarea id="flush-note" rows="3" maxlength="2000"></textarea>
-      </div>
-      <p id="flush-error" class="auth-error" role="alert" hidden></p>
-      <div class="workspace-dialog-actions">
-        <button type="button" id="flush-close" class="btn-ghost" data-i18n="close"></button>
-        <button type="button" id="flush-cancel" class="btn-ghost" data-i18n="flushCancel" hidden></button>
-        <button type="submit" id="flush-submit" class="btn-primary" data-i18n="flushSubmit"></button>
-      </div>
-    </form>
+    <div class="workspace-dialog-head">
+      <h2 id="flush-heading" data-i18n="flush"></h2>
+      <button type="button" id="flush-close" class="icon-btn" data-i18n-aria-label="close">✕</button>
+    </div>
+    <div class="workspace-dialog-body">
+      <p id="flush-counts" class="flush-counts"></p>
+      <p id="flush-dialog-status" class="flush-status" role="status" hidden></p>
+      <p id="flush-result" class="flush-result" hidden></p>
+      <form id="flush-form">
+        <div id="flush-note-field" class="field">
+          <label for="flush-note" data-i18n="flushNote"></label>
+          <textarea id="flush-note" rows="3" maxlength="2000"></textarea>
+        </div>
+        <p id="flush-error" class="auth-error" role="alert" hidden></p>
+        <div id="flush-actions" class="workspace-dialog-actions">
+          <button type="button" id="flush-cancel" class="btn-ghost" data-i18n="flushCancel" hidden></button>
+          <button type="submit" id="flush-submit" class="btn-primary" data-i18n="flushSubmit"></button>
+        </div>
+      </form>
+    </div>
   </dialog>
   <dialog id="share-links-dialog" class="auth-card workspace-dialog" aria-labelledby="share-links-heading">
-    <h2 id="share-links-heading" data-i18n="shareLinks"></h2>
-    <p id="share-links-hint" class="dialog-hint" hidden></p>
-    <div id="share-links-list" class="share-links-list"></div>
-    <form method="dialog" class="workspace-dialog-actions">
-      <button type="submit" class="btn-ghost" data-i18n="close"></button>
-    </form>
+    <div class="workspace-dialog-head">
+      <h2 id="share-links-heading" data-i18n="shareLinks"></h2>
+      <button type="button" id="share-links-close" class="icon-btn" data-i18n-aria-label="close">✕</button>
+    </div>
+    <div class="workspace-dialog-body">
+      <p id="share-links-hint" class="dialog-hint" hidden></p>
+      <div id="share-links-list" class="share-links-list"></div>
+    </div>
   </dialog>
   <dialog id="name-dialog" class="auth-card workspace-dialog" aria-labelledby="name-heading">
-    <form id="name-form">
-      <div id="name-error" class="auth-error" role="alert" hidden></div>
-      <div class="field">
-        <label id="name-heading" for="name-input" data-i18n="displayName"></label>
-        <input id="name-input" type="text" maxlength="40" autocomplete="nickname" required />
-      </div>
-      <div class="modal-actions">
-        <button type="button" id="name-cancel" class="btn-ghost" data-i18n="cancel"></button>
-        <button type="submit" id="name-save" class="btn-primary" data-i18n="save"></button>
-      </div>
-    </form>
+    <div class="workspace-dialog-head">
+      <h2 id="name-heading" data-i18n="editName"></h2>
+      <button type="button" id="name-close" class="icon-btn" data-i18n-aria-label="close">✕</button>
+    </div>
+    <div class="workspace-dialog-body">
+      <form id="name-form">
+        <div id="name-error" class="auth-error" role="alert" hidden></div>
+        <div class="field">
+          <label for="name-input" data-i18n="displayName"></label>
+          <input id="name-input" type="text" maxlength="40" autocomplete="nickname" required />
+        </div>
+        <div class="modal-actions">
+          <button type="button" id="name-cancel" class="btn-ghost" data-i18n="cancel"></button>
+          <button type="submit" id="name-save" class="btn-primary" data-i18n="save"></button>
+        </div>
+      </form>
+    </div>
   </dialog>
   <dialog id="users-dialog" class="auth-card workspace-dialog users-dialog" aria-labelledby="users-heading">
-    <div class="users-dialog-head">
+    <div class="workspace-dialog-head">
       <h2 id="users-heading" data-i18n="manageUsers"></h2>
-      <button type="button" id="users-close-x" class="icon-btn" data-i18n-aria-label="close">✕</button>
+      <button type="button" id="users-close" class="icon-btn" data-i18n-aria-label="close">✕</button>
     </div>
-    <p id="users-summary" class="dialog-hint"></p>
-    <div id="users-error" class="auth-error" role="alert" hidden></div>
-    <form id="users-add-form" class="users-add-form">
-      <h3 class="users-section-title" data-i18n="addAccount"></h3>
-      <div class="users-add-grid">
-        <div class="field">
-          <label for="users-new-username" data-i18n="displayName"></label>
-          <input id="users-new-username" name="username" type="text" minlength="2" maxlength="40" autocomplete="off" required />
+    <div class="workspace-dialog-body">
+      <p id="users-summary" class="dialog-hint"></p>
+      <div id="users-error" class="auth-error" role="alert" hidden></div>
+      <form id="users-add-form" class="users-add-form">
+        <h3 class="users-section-title" data-i18n="addAccount"></h3>
+        <div class="users-add-grid">
+          <div class="field">
+            <label for="users-new-username" data-i18n="displayName"></label>
+            <input id="users-new-username" name="username" type="text" minlength="2" maxlength="40" autocomplete="off" required />
+          </div>
+          <div class="field">
+            <label for="users-new-email"><span data-i18n="email"></span> <span class="field-opt" data-i18n="optional"></span></label>
+            <input id="users-new-email" name="email" type="email" maxlength="254" autocomplete="off" />
+          </div>
+          <div class="field">
+            <label for="users-new-password" data-i18n="password"></label>
+            <input id="users-new-password" name="password" type="password" minlength="8" maxlength="1024" autocomplete="new-password" required />
+          </div>
+          <div class="field">
+            <label for="users-new-role" data-i18n="accountRole"></label>
+            <select id="users-new-role" name="role">
+              <option value="reviewer" data-i18n="reviewer"></option>
+              <option value="author" data-i18n="author"></option>
+            </select>
+          </div>
         </div>
-        <div class="field">
-          <label for="users-new-email"><span data-i18n="email"></span> <span class="field-opt" data-i18n="optional"></span></label>
-          <input id="users-new-email" name="email" type="email" maxlength="254" autocomplete="off" />
+        <div class="users-add-actions">
+          <button type="submit" id="users-add-submit" class="btn-primary btn-sm" data-i18n="addAccount"></button>
         </div>
-        <div class="field">
-          <label for="users-new-password" data-i18n="password"></label>
-          <input id="users-new-password" name="password" type="password" minlength="8" maxlength="1024" autocomplete="new-password" required />
-        </div>
-        <div class="field">
-          <label for="users-new-role" data-i18n="accountRole"></label>
-          <select id="users-new-role" name="role">
-            <option value="reviewer" data-i18n="reviewer"></option>
-            <option value="author" data-i18n="author"></option>
-          </select>
-        </div>
+      </form>
+      <div class="users-list-section">
+        <h3 class="users-section-title" data-i18n="accountsList"></h3>
+        <div id="users-list" class="users-list" aria-live="polite"></div>
       </div>
-      <div class="users-add-actions">
-        <button type="submit" id="users-add-submit" class="btn-primary btn-sm" data-i18n="addAccount"></button>
-      </div>
-    </form>
-    <div class="users-list-section">
-      <h3 class="users-section-title" data-i18n="accountsList"></h3>
-      <div id="users-list" class="users-list" aria-live="polite"></div>
-    </div>
-    <div class="workspace-dialog-actions">
-      <button type="button" id="users-close" class="btn-ghost" data-i18n="close"></button>
     </div>
   </dialog>
 
