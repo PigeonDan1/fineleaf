@@ -36,7 +36,7 @@
 | `--pdf-highlight` | `rgba(59, 130, 246, 0.09)` + `2px solid rgba(37, 99, 235, 0.60)` | Restrained cobalt sync box on PDF pages (distinct from table shading and comment colors) |
 
 Typography:
-- **Manuscript Body**: `'Source Serif 4', 'Georgia', 'TeX Gyre Termes', 'TeX Gyre Pagella', 'Times New Roman', serif`
+- **Manuscript Body**: `'Source Serif 4', 'Georgia', 'TeX Gyre Pagella', 'Liberation Serif', 'Noto Serif CJK SC', serif` (self-hosted `Source Serif 4` variable WOFF2 bundled in `public/fonts/` for zero-network, cross-platform consistency)
 - **UI & Chrome**: `'Inter', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Helvetica, 'TeX Gyre Heros', 'Fira Sans', 'PingFang SC', sans-serif`
 - **LaTeX / Commands**: `'JetBrains Mono', ui-monospace, 'Fira Mono', 'TeX Gyre Cursor', monospace`
 
@@ -104,5 +104,5 @@ Applies the deep minimalist principles of `t3.codes` and `orca.dev` (radical sig
 3. **Hero & 3-Button Hierarchy**: Tightly tracked H1 (`Threaded review for human–agent paper polishing.`), 1-sentence subtitle folding in open-source (MIT) & self-hosted positioning, and a balanced two-row action stack:
    - Row 1 (Primary Action Pair): `[Fineleaf logo] Live Demo →` (`#0F172A` editorial ink shifting smoothly to cobalt `#2563EB` on hover) paired cleanly beside `[🤖] Deploy via Agent` (crisp sheet white `#FFFFFF` with `#D5D3C9` hairline border, scrolling to `#deploy-agent`).
    - Row 2 (Quiet Tertiary Link): `[GitHub Octocat] View on GitHub ↗` muted borderless pill centered directly underneath.
-4. **Unified 4-Node Workflow Showcase**: Horizontal clickable 4-step workflow bar (`01 Read & Sync` → `02 Annotate` → `03 Discuss` → `04 Preview`) with live bottom-edge cobalt progress indicator, controlling an elevated crisp white showcase frame playing real looping HD MP4 screen recordings captured from `./demo/` with deliberate pacing and legible Helvetica-metric typography (`TeX Gyre Heros` / `TeX Gyre Termes`), paired with one crisp single-line takeaway beneath the stage.
+4. **Unified 4-Node Workflow Showcase**: Horizontal clickable 4-step workflow bar (`01 Read & Sync` → `02 Annotate` → `03 Discuss` → `04 Preview`) with live bottom-edge cobalt progress indicator, controlling an elevated crisp white showcase frame playing real looping HD MP4 screen recordings captured from `./demo/` with deliberate pacing and legible typography (`TeX Gyre Heros` / self-hosted `Source Serif 4`), paired with one crisp single-line takeaway beneath the stage.
 5. **Concise Deploy via Agent Card (`#deploy-agent`)**: Clean compact card beneath the showcase housing a one-click `Copy Prompt` button and the ready-to-paste `AGENTS.md` prompt.

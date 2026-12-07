@@ -213,6 +213,54 @@ class ParserTests(unittest.TestCase):
             self.assertNotIn(unwanted, table["html"])
         self.assertEqual(paper["blocks"][-1]["id"], "references")
 
+    def test_wrapped_column_labels(self):
+        for extra in ("", r"& & $n<k$ \\"):
+            with self.subTest(extra=extra):
+                paper, warnings = self.build(r"""
+                    \documentclass{IEEEtran}
+                    \begin{document}
+                    \begin{table}\begin{tabular}{lcr}
+                    \toprule
+                    \makecell[l]{Layer\\Type} & Complexity & Sequential \\
+                    & \emph{per layer} & Operations \\
+                """ + extra + r"""
+                    \hline
+                    & sparse data & \\
+                    A & B & C \\
+                    \end{tabular}\end{table}
+                    \end{document}
+                """)
+                self.assertEqual(warnings, [])
+                grid = ElementTree.fromstring(paper["blocks"][0]["html"])
+                self.assertEqual(len(grid.findall("./thead/tr")), 1)
+                cells = grid.findall("./thead/tr/th")
+                self.assertEqual([(c.get("class"), c.get("scope")) for c in cells],
+                                 [("text", "col"), ("center", "col"), ("metric", "col")])
+                self.assertEqual(["".join(c.itertext()) for c in cells],
+                                 ["Layer Type", "Complexity per layer",
+                                  "Sequential Operations" + (" $n<k$" if extra else "")])
+                self.assertEqual([len(c.findall("br")) for c in cells], [1, 1, 2 if extra else 1])
+                self.assertEqual(cells[1].find("em").text, "per layer")
+                if extra:
+                    self.assertEqual(cells[2].find("span").get("data-latex"), "n<k")
+                self.assertEqual(len(grid.findall("./tbody/tr")), 2)
+
+    def test_ambiguous_or_ruled_header_lines_stay_separate(self):
+        for first, second in [
+            ("A & B & C", r"\cline{2-2} & detail &"),
+            ("A & B & C", r"& \multicolumn{1}{r}{right} &"),
+            (r"A & \textbf{} & C", "& new label &"),
+            ("A & B & C", "D & E & F"),
+            ("A & B & C", r"& detail & \\ & & disconnected"),
+        ]:
+            with self.subTest(second=second):
+                paper, _ = self.build(r"\begin{table}\begin{tabular}{lcc}" + first + r" \\ "
+                                      + second + r" \\ \midrule A & B & C \\ \end{tabular}\end{table}")
+                grid = ElementTree.fromstring(paper["blocks"][0]["html"])
+                self.assertEqual(len(grid.findall("./thead/tr")), 2 + second.count(r"\\"))
+                if r"\cline" in second:
+                    self.assertEqual(grid.find("./thead/tr/th[2]").get("class"), "center partial-rule")
+
     def test_tabular_alignment_and_rules_without_an_explicit_header_boundary(self):
         paper, warnings = self.build(r"""
             \begin{table}
@@ -533,12 +581,12 @@ class ParserTests(unittest.TestCase):
         tables = [b for b in paper["blocks"] if b["type"] == "table"]
         self.assertEqual([b["number"] for b in tables], ["1", "2", "3", "4"])
         grids = [ElementTree.fromstring(b["html"]) for b in tables]
-        for grid, header_rows, row_groups in zip(grids, [2, 2, 2, 1], [1, 3, 7, 5]):
+        for grid, header_rows, row_groups in zip(grids, [1, 2, 2, 1], [1, 3, 7, 5]):
             self.assertEqual(grid.get("class"), "academic-table")
             self.assertEqual(len(grid.findall("./thead/tr")), header_rows)
             self.assertEqual(len(grid.findall("./tbody")), row_groups)
             self.assertEqual(len(grid.findall("./tbody/tr[@class='group-divider']")), row_groups - 1)
-        self.assertEqual(grids[0].find("./thead/tr[2]/th[3]").text, "Operations")
+        self.assertEqual("".join(grids[0].find("./thead/tr/th[3]").itertext()), "Sequential Operations")
         self.assertEqual([th.text for th in grids[1].findall(".//th[@class='center partial-rule']")],
                          ["BLEU", "Training Cost (FLOPs)"])
         self.assertIsNotNone(grids[1].find(r".//span[@data-latex='3.3\cdot10^{18}']"))

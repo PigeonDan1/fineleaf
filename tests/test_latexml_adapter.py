@@ -6,6 +6,7 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src/cli"))
@@ -57,7 +58,9 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(blocks["p-subsec-1.1-3"]["role"], "algorithm")
         self.assertTrue(blocks["list"]["ordered"])
         self.assertIn("Nested item.", blocks["list"]["items"][0])
-        self.assertIn('<table class="academic-table"><thead>', blocks["table-1"]["html"])
+        grid = ElementTree.fromstring(blocks["table-1"]["html"])
+        self.assertEqual(grid.get("class"), "academic-table")
+        self.assertEqual([c.get("span") for c in grid.findall("colgroup")], ["2", "1"])
         self.assertIn('class="group-divider"', blocks["table-1"]["html"])
         self.assertIn('scope="rowgroup" rowspan="2"', blocks["table-1"]["html"])
         self.assertIn('scope="colgroup" colspan="2"', blocks["table-1"]["html"])
@@ -73,6 +76,82 @@ class AdapterTests(unittest.TestCase):
         self.assertIn('data-latex="y"', paper["footnotes"][0]["html"])
         self.assertEqual(paper["references"], [{"num": 1, "key": "writer2026", "text": "A. Writer. An example reference."}])
         self.assertEqual(converter.warnings, [])
+
+    def table(self, markup):
+        converter = adapter.Adapter(self.config, self.root, {}, {}, {})
+        node = next(adapter.HTMLTree("<table>" + markup + "</table>").root.elements())
+        return ElementTree.fromstring(converter.table(node))
+
+    def test_wrapped_labels_in_thead_and_at_start_of_tbody(self):
+        first = '''<tr><th>Layer Type</th><th class="ltx_align_center">Complexity</th>
+                   <th class="ltx_align_right">Sequential</th></tr>'''
+        second = '''<tr><th class="ltx_th_row"></th><th class="ltx_align_center ltx_th_column">
+                    <em>per layer</em></th><th class="ltx_align_right ltx_th_column">Operations</th></tr>'''
+        math = '''<tr><th></th><td></td><th class="ltx_align_right ltx_th_column">
+                  <math alttext="x&lt;y"></math></th></tr>'''
+        body = '<tr><th></th><td class="ltx_align_center">sparse data</td><td></td></tr>'
+        for third in ("", math):
+            for boundary in ("before", "after"):
+                with self.subTest(third=bool(third), boundary=boundary):
+                    head_lines, body_lines = (first, second + third) if boundary == "before" else (first + second + third, "")
+                    grid = self.table("<thead>" + head_lines + "</thead><tbody>" + body_lines + body + "</tbody>")
+                    self.assertEqual(len(grid.findall("./thead/tr")), 1)
+                    cells = grid.findall("./thead/tr/th")
+                    self.assertEqual([(c.get("class"), c.get("scope")) for c in cells],
+                                     [("text", "col"), ("center", "col"), ("metric", "col")])
+                    self.assertEqual(["".join(c.itertext()) for c in cells],
+                                     ["Layer Type", "Complexity per layer",
+                                      "Sequential Operations" + (" $x<y$" if third else "")])
+                    self.assertEqual([len(c.findall("br")) for c in cells], [0, 1, 2 if third else 1])
+                    self.assertEqual(cells[1].find("em").text, "per layer")
+                    if third:
+                        self.assertEqual(cells[2].find("span").get("data-latex"), "x<y")
+                    self.assertEqual(len(grid.findall("./tbody/tr")), 1)
+                    self.assertEqual(grid.find("./tbody/tr/td").text, "sparse data")
+
+    def test_ruled_group_headers_keep_spans_and_subheaders(self):
+        parents = '''<tr><th class="ltx_border_tt ltx_th_row" rowspan="2">Model</th>
+                     <td class="ltx_align_center ltx_border_tt ltx_colspan_2">BLEU</td></tr>'''
+        children = '<tr><td class="ltx_border_t">EN-DE</td><td class="ltx_border_t">EN-FR</td></tr>'
+        body = '<tr><td class="ltx_border_t">A</td><td class="ltx_border_t">1</td><td class="ltx_border_t">2</td></tr>'
+        for markup in ("<tbody>" + parents + children + body + "</tbody>",
+                       "<thead>" + parents + children + "</thead><tbody>" + body + "</tbody>"):
+            with self.subTest(markup=markup):
+                grid = self.table(markup)
+                self.assertEqual([c.get("span") for c in grid.findall("colgroup")], ["1", "2"])
+                rows = grid.findall("./thead/tr")
+                self.assertEqual(len(rows), 2)
+                model, bleu = rows[0]
+                self.assertEqual((model.get("rowspan"), model.get("scope")), ("2", "col"))
+                self.assertEqual((bleu.text, bleu.get("class"), bleu.get("scope"), bleu.get("colspan")),
+                                 ("BLEU", "center partial-rule", "colgroup", "2"))
+                self.assertEqual([c.text for c in rows[1]], ["EN-DE", "EN-FR"])
+                self.assertEqual(len(grid.findall("./tbody/tr")), 1)
+
+    def test_internal_rules_and_body_labels_block_continuation(self):
+        for marker in ("ltx_border_t", "ltx_border_tt", "partial-rule", "ltx_rowspan_2", "ltx_align_right"):
+            for in_body in (False, True):
+                with self.subTest(marker=marker, in_body=in_body):
+                    boundary = "</thead><tbody>" if in_body else ""
+                    end = "</tbody>" if in_body else "</thead>"
+                    grid = self.table("<thead><tr><th>A</th><th>B</th></tr>" + boundary
+                                      + f'<tr><td></td><th class="ltx_th_column {marker}">C</th></tr>' + end)
+                    self.assertEqual(len(grid.findall(".//tr")), 2)
+                    self.assertEqual(len(grid.findall("./tbody/tr")), int(in_body))
+        grid = self.table('<thead><tr><th>A</th><th scope="colgroup">B</th></tr>'
+                          '<tr><td></td><th>C</th></tr></thead>')
+        self.assertEqual(len(grid.findall("./thead/tr")), 2)
+        self.assertEqual(grid.find("./thead/tr/th[2]").get("scope"), "colgroup")
+
+    def test_makecell_error_marker_keeps_its_inline_lines(self):
+        grid = self.table(r'''<thead><tr><th class="ltx_align_right"><span class="ltx_ERROR undefined">\makecell</span>[r]First
+                           <br class="ltx_break"><strong>Line</strong></th><th><span class="ltx_inline-block">
+                           <span class="ltx_p">Second</span><span class="ltx_p">Label</span></span></th></tr></thead>''')
+        cell = grid.find("./thead/tr/th")
+        self.assertEqual(" ".join("".join(cell.itertext()).split()), "First Line")
+        self.assertEqual([c.tag for c in cell], ["br", "strong"])
+        self.assertEqual(cell.get("class"), "metric")
+        self.assertEqual("".join(grid.find("./thead/tr/th[2]").itertext()), "Second Label")
 
     def test_normalizes_package_commands_for_katex(self):
         source = r"\quantity{y \middle| \qty(x)}+\order{n}+{\color[rgb]{1,0,0.5}\mbox{A}}"

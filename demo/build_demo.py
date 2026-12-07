@@ -67,7 +67,7 @@ def validate_seeds(paper, threads):
 
 def copy_frontend(output):
     public = ROOT / "public"
-    runtime_directories = {"locales", "pdfjs", "katex"}
+    runtime_directories = {"locales", "pdfjs", "katex", "fonts"}
     for source in sorted(public.iterdir()):
         if source.is_dir() and source.name in runtime_directories:
             shutil.copytree(source, output / source.name)

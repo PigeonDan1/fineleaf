@@ -559,7 +559,25 @@ async function checkPaperStructure(page) {
     await countIs(page, table + ' > thead', 1);
     assert.ok(await page.locator(table + ' > tbody').count(), `Table ${number} must have a body.`);
   }
+  await countIs(page, '#table-1 table.academic-table > thead > tr', 1);
+  await countIs(page, '#table-2 table.academic-table > thead > tr', 2);
+  const t1ThirdHeader = await page.locator('#table-1 table.academic-table > thead > tr > th').nth(2).innerHTML();
+  assert.match(t1ThirdHeader, /Sequential<br\s*\/?>\s*Operations/);
   assert.ok(await page.locator('#table-2 .partial-rule').count(), 'Table 2 must have a partial rule.');
+
+  await page.evaluate(() => document.fonts.ready);
+  const serifInfo = await page.evaluate(() => {
+    const p = document.querySelector('#paper-body .paper-p');
+    const loadedSerif = [...document.fonts]
+      .filter(f => f.family.replace(/^['"]|['"]$/g, '') === 'Source Serif 4' && f.status === 'loaded')
+      .map(f => `${f.style}:${f.weight}`);
+    return {
+      computed: p ? getComputedStyle(p).fontFamily : '',
+      loadedSerif,
+    };
+  });
+  assert.ok(serifInfo.computed.includes('Source Serif 4'), `Expected Source Serif 4 in paper fontFamily: ${serifInfo.computed}`);
+  assert.ok(serifInfo.loadedSerif.length > 0, `Expected Source Serif 4 font face loaded: ${JSON.stringify(serifInfo)}`);
 
   const order = await page.evaluate(() => {
     const refs = document.querySelector('#paper-references');

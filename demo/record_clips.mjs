@@ -170,7 +170,7 @@ async function verifyFonts(page, session) {
   const {root} = await session.send('DOM.getDocument');
   for (const [selector, family] of [
     ['.toc-item', 'TeX Gyre Heros'],
-    ['.paper-p', 'TeX Gyre Termes'],
+    ['.paper-p', 'Source Serif 4'],
     ['.cc-title', 'TeX Gyre Heros'],
   ]) {
     const {nodeId} = await session.send('DOM.querySelector', {nodeId:root.nodeId, selector});

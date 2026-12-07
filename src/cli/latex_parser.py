@@ -3,7 +3,7 @@
 import argparse
 from collections import Counter
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import html
 import json
@@ -48,7 +48,7 @@ REF_KINDS = {"section": "Section", "subsection": "Section", "subsubsection": "Se
 CITES = {"cite", "citep", "citet", "citealp", "citealt", "citeauthor", "citeyear"}
 REFS = {"ref", "eqref", "autoref", "cref", "Cref", "pageref"}
 INLINE_BUILTINS = CHARS.keys() | ACCENTS.keys() | STYLES.keys() | UNWRAP.keys() | DROP.keys() | CITES | REFS | {
-    "footnote", "footnotetext", "thanks", "nicefrac", "frac", "begin", "end", "verb"
+    "footnote", "footnotetext", "thanks", "nicefrac", "frac", "makecell", "shortstack", "begin", "end", "verb"
 }
 MACRO_DEFINITIONS = {"newcommand", "renewcommand", "providecommand"}
 GRAPHIC_EXTENSIONS = (".pdf", ".png", ".jpg", ".jpeg", ".webp", ".svg")
@@ -198,8 +198,56 @@ class TableCell:
     rowspan: int
     alignment: str
     html: str
-    indented: bool
+    indented: bool = False
     partial_rule: bool = False
+    scope: str | None = None
+
+    def render(self, scope=None):
+        scope = self.scope or scope
+        styles = [self.alignment]
+        if self.partial_rule:
+            styles.append("partial-rule")
+        if self.indented and scope not in {"col", "colgroup"}:
+            styles.append("indented-label")
+        attrs = [f'class="{" ".join(styles)}"']
+        if scope:
+            attrs.append(f'scope="{scope}"')
+        if self.rowspan > 1:
+            attrs.append(f'rowspan="{self.rowspan}"')
+        if self.colspan > 1:
+            attrs.append(f'colspan="{self.colspan}"')
+        tag = "th" if scope else "td"
+        return f'<{tag} {" ".join(attrs)}>{self.html}</{tag}>'
+
+
+def merge_header_lines(rows):
+    """Join a rectangular header only when each later line continues the one above."""
+    if len(rows) < 2 or any(cell.colspan != 1 or cell.rowspan != 1 or cell.partial_rule
+                            or cell.scope not in {None, "col"}
+                            for row in rows for cell in row):
+        return rows
+    for above, line in zip(rows, rows[1:]):
+        filled = [i for i, cell in enumerate(line) if plain(cell.html).strip()]
+        if len(line) != len(above) or not filled or len(filled) == len(line):
+            return rows
+        if any(not plain(above[i].html).strip() or above[i].alignment != line[i].alignment for i in filled):
+            return rows
+    return [[replace(column[0], html="<br/> ".join(cell.html for cell in column if plain(cell.html).strip()))
+             for column in zip(*rows)]]
+
+
+def table_colgroups(row):
+    if any(cell.colspan > 1 for cell in row):
+        return "".join(f'<colgroup span="{cell.colspan}"></colgroup>' for cell in row)
+    return ""
+
+
+def render_table_head(rows):
+    if not rows:
+        return ""
+    lines = ["".join(cell.render("colgroup" if cell.colspan > 1 else "col") for cell in row)
+             for row in rows]
+    return table_colgroups(rows[0]) + "<thead><tr>" + "</tr><tr>".join(lines) + "</tr></thead>"
 
 
 def table_cell_source(source):
@@ -930,6 +978,8 @@ class Parser:
                 if name in STYLES:
                     tag = STYLES[name]
                     output.append(f"<{tag}>{render(args[0])}</{tag}>")
+                elif name in {"makecell", "shortstack"}:
+                    output.append("<br/> ".join(render(line) for line in top_split(args[0], r"\\")))
                 elif name in CITES:
                     output.append(self.citation(name, args[0], options, depth))
                 elif name in REFS:
@@ -1210,7 +1260,7 @@ class Parser:
                     column += 1
                 align = align or (columns[column] if column < len(columns) else "text")
                 cells.append(TableCell(column, width, height, align, self.inline(value),
-                                       bool(re.match(r"\\hspace\b", value))))
+                                       column == 0 and bool(re.match(r"\\hspace\b", value))))
                 if height > 1:
                     occupied.update({i: len(rows) + height for i in range(column, column + width)})
                 column += width
@@ -1220,38 +1270,22 @@ class Parser:
         if header_rows is None:
             header_rows = int(len(rows) > 1)
         parts = ['<table class="academic-table">']
-        if rows and any(cell.colspan > 1 for cell in rows[0][1]):
-            parts.extend(f'<colgroup span="{cell.colspan}"></colgroup>' for cell in rows[0][1])
-        parts.append("<thead>" if header_rows else "<tbody>")
-        for i, (classes, cells) in enumerate(rows):
-            header = i < header_rows
-            if i == header_rows and header_rows:
-                parts.append("</thead><tbody>")
-            elif i > header_rows and "group-divider" in classes:
+        head = [cells for _, cells in rows[:header_rows]]
+        if not any(classes for classes, _ in rows[1:header_rows]):
+            head = merge_header_lines(head)
+        if rows and not head:
+            parts.append(table_colgroups(rows[0][1]))
+        parts.extend((render_table_head(head), "<tbody>"))
+        for i, (classes, cells) in enumerate(rows[header_rows:]):
+            if i and "group-divider" in classes:
                 parts.append("</tbody><tbody>")
-            row_classes = f' class="{" ".join(sorted(classes))}"' if classes and not header else ""
+            row_classes = f' class="{" ".join(sorted(classes))}"' if classes else ""
             parts.append(f"<tr{row_classes}>")
             for cell in cells:
                 scope = None
-                styles = [cell.alignment]
-                if cell.partial_rule:
-                    styles.append("partial-rule")
-                if header:
-                    scope = "colgroup" if cell.colspan > 1 else "col"
-                elif cell.start == 0:
-                    if cell.html:
-                        scope = "rowgroup" if cell.rowspan > 1 else "row"
-                    if cell.indented:
-                        styles.append("indented-label")
-                attrs = [f'class="{" ".join(styles)}"']
-                if scope:
-                    attrs.append(f'scope="{scope}"')
-                if cell.rowspan > 1:
-                    attrs.append(f'rowspan="{cell.rowspan}"')
-                if cell.colspan > 1:
-                    attrs.append(f'colspan="{cell.colspan}"')
-                tag = "th" if scope else "td"
-                parts.append(f'<{tag} {" ".join(attrs)}>{cell.html}</{tag}>')
+                if cell.start == 0 and cell.html:
+                    scope = "rowgroup" if cell.rowspan > 1 else "row"
+                parts.append(cell.render(scope))
             parts.append("</tr>")
         parts.append("</tbody></table>")
         return "".join(parts)
