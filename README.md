@@ -51,14 +51,12 @@ Then configure paper.config.json, verify the parsed paper and PDF map, start or 
 
 ## 30-Second Quickstart
 
-Requires **Node.js ≥ 24** for the server and **Python ≥ 3.10** for the CLI. Install PyMuPDF for PDF mapping and PDF artwork.
-
-The default parser uses LaTeXML-oxide when installed. Run `python3 src/cli/fineleaf.py doctor` to check its version or get the checksum-verified install command. See [Choosing a manuscript parser](./docs/workflow.md#choosing-a-manuscript-parser) for parser settings.
+Requires **Node.js ≥ 24** for the server and **Python ≥ 3.10** for the CLI (`pymupdf` for PDF mapping; [LaTeXML-oxide](https://github.com/dginev/latexml-oxide) is optional but recommended for complex LaTeX).
 
 ```bash
 git clone https://github.com/whk-sjtu/fineleaf.git && cd fineleaf
 
-python3 src/cli/fineleaf.py doctor
+python3 src/cli/fineleaf.py doctor  # checks tools & optional LaTeXML-oxide setup
 python3 src/cli/fineleaf.py init --tex /path/to/main.tex --pdf /path/to/main.pdf
 python3 src/cli/fineleaf.py build
 
