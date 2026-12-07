@@ -70,14 +70,17 @@ The demo opens at 135% with the page centered and horizontal scrolling locked. R
 
 ---
 
-## 3-Tier Auth Gate UI (`#auth-gate`)
+## Authentication and workspace permissions
 
-Centered card (`max-width: 400px`) with Fineleaf emblem + dynamic title (`Fineleaf` + paper title subtitle):
-- **`none` mode**: Skips auth gate automatically using default/saved display name; clicking username in `#user-pill` allows inline display-name change.
-- **`passcode` mode**: Display Name + Shared Passcode + Enter button + language toggle in card corner.
-- **`accounts` mode**: Segmented `Sign in` / `Create account` tabs (Create tab hidden if `allowSignup === false`).
-  - **Sign in**: Email or Username + Password.
-  - **Create account**: Email + Display Name + Password + Invite Code (shown only when `inviteRequired === true`).
+The auth gate uses a centered card with the paper title and a language toggle.
+
+- In `none` mode, the workspace opens as Owner and offers a display-name control in the header.
+- In `passcode` mode, users enter a display name and the passcode for their role.
+- In `accounts` mode, the gate shows a sign-in form for an email or username and password. When signup is enabled, a second tab offers account creation and shows an invite field when configured.
+
+The header displays the current role using localized labels. Reviewers can edit their own messages. Authors can also accept, undo, dismiss, and restore threads. Owners can moderate human messages and open **Share Links** to copy an Author or Reviewer link. The browser uses the same capability helpers as the server to render these controls.
+
+On startup, a `#code=` fragment fills the passcode or signup invite field and shows a short notice. The app immediately removes the code from the URL and preserves navigation anchors on other links.
 
 ---
 

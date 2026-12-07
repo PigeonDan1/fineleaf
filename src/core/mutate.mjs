@@ -1,16 +1,35 @@
 import { fail } from './http.mjs';
+import { canEditEntry, canManageWorkspace, canResolveThreads } from './roles.mjs';
 
 const statuses = ['open', 'accepted', 'dismissed'];
 const severities = ['major', 'medium', 'minor', 'note'];
 const string = (value, limit = 20_000) => typeof value === 'string' ? value.slice(0, limit) : '';
 const titleOf = comment => comment.title || comment.quote?.slice(0, 40) || 'Comment';
 
-export function aiAuthor(author) {
-  return { type: 'ai', name: string(author?.name, 40).trim() || 'AI Reviewer', model: string(author?.model, 40) };
+export function aiAuthor(author, actorId) {
+  return { type: 'ai', id: actorId, name: string(author?.name, 40).trim() || 'AI Reviewer', model: string(author?.model, 40) };
+}
+
+function requireEdit(user, entry) {
+  if (canEditEntry(user.role, user.actorId, entry)) return;
+  if (canManageWorkspace(user.role) && entry.author?.type === 'ai') {
+    fail('ERR_AI_COMMENT', 'AI messages can be revised by posting a reply', 403);
+  }
+  fail('ERR_FORBIDDEN', 'You can only edit or delete your own messages', 403);
+}
+
+function requireResolution(user) {
+  if (!canResolveThreads(user.role)) fail('ERR_FORBIDDEN', 'Author or owner access is required to change thread status', 403);
 }
 
 function clearAcceptance(comment, status) {
   Object.assign(comment, { status, acceptedSource: null, acceptedBy: null, acceptedAt: null });
+}
+
+export function invalidateAcceptance(comment, source, previous, current) {
+  if (comment.acceptedSource !== source) return;
+  const suggestion = current?.trim();
+  if (!suggestion || previous?.trim() !== suggestion) clearAcceptance(comment, 'open');
 }
 
 function content(text, suggestion) {
@@ -18,7 +37,7 @@ function content(text, suggestion) {
 }
 
 export function mutate({ method, pathname, body, user, state }) {
-  const actor = { type: 'user', name: user.username };
+  const actor = { type: 'user', id: user.actorId, name: user.username };
   const ts = new Date().toISOString();
   function result(action, target, data, details = {}, status = 200) {
     return { status, data, entries: [{ ts, actor, action, commentId: target.id,
@@ -54,16 +73,18 @@ export function mutate({ method, pathname, body, user, state }) {
   if (!replyPath) {
     if (method === 'GET') return { data: { comment: target }, entries: [], statements: [] };
     if (method === 'DELETE') {
-      if (target.author?.type === 'ai') fail('ERR_AI_COMMENT', 'Use dismiss to hide an AI comment', 403);
+      requireEdit(user, target);
       state.comments.splice(idx, 1);
       return result('delete_comment', target, {});
     }
     if (method === 'PATCH') {
+      if (body.status !== undefined) requireResolution(user);
       const previousStatus = target.status || 'open', prevSource = target.acceptedSource || null;
+      const previousSuggestion = target.suggestion;
       const fields = { title: 80, category: 32, severity: 10, comment: 20_000, suggestion: 20_000 };
       const edits = Object.keys(fields).filter(key => typeof body[key] === 'string');
       if (edits.length) {
-        if (target.author?.type === 'ai') fail('ERR_AI_COMMENT', 'Use a reply to revise an AI comment', 403);
+        requireEdit(user, target);
         if (edits.includes('severity') && !severities.includes(body.severity)) fail('ERR_SEVERITY', 'Invalid comment severity');
         for (const key of edits) target[key] = string(body[key], fields[key]).trim();
         content(target.comment, target.suggestion);
@@ -86,8 +107,8 @@ export function mutate({ method, pathname, body, user, state }) {
         }
       } else if (!edits.length) {
         fail('ERR_NO_CHANGES', 'No comment changes were supplied');
-      } else if (target.acceptedSource === 'root' && !target.suggestion) {
-        clearAcceptance(target, 'open');
+      } else {
+        invalidateAcceptance(target, 'root', previousSuggestion, target.suggestion);
       }
       target.updatedAt = ts;
       return result(action, target, { comment: target }, { sourceLabel, acceptedSource: target.acceptedSource, prevSource });
@@ -95,9 +116,11 @@ export function mutate({ method, pathname, body, user, state }) {
   } else if (!encodedReply && method === 'GET') {
     return { data: { replies: target.replies }, entries: [], statements: [] };
   } else if (!encodedReply && method === 'POST') {
+    const isAi = body.author?.type === 'ai';
+    if (isAi && !canManageWorkspace(user.role)) fail('ERR_FORBIDDEN', 'Workspace owner access is required for AI replies', 403);
     const text = string(body.text).trim(), suggestion = string(body.suggestion).trim();
     content(text, suggestion);
-    const author = body.author?.type === 'ai' && (user.sync || user.role === 'admin') ? aiAuthor(body.author) : actor;
+    const author = isAi ? aiAuthor(body.author, user.actorId) : actor;
     const reply = { id: 'r-' + crypto.randomUUID(), text, suggestion, author, createdAt: ts, updatedAt: ts };
     target.replies.push(reply);
     target.updatedAt = ts;
@@ -110,16 +133,18 @@ export function mutate({ method, pathname, body, user, state }) {
     const reply = target.replies[index];
     if (method === 'GET') return { data: { reply }, entries: [], statements: [] };
     if (method === 'PATCH') {
+      requireEdit(user, reply);
       const text = string(body.text ?? reply.text).trim(), suggestion = string(body.suggestion ?? reply.suggestion).trim();
       content(text, suggestion);
+      invalidateAcceptance(target, replyId, reply.suggestion, suggestion);
       Object.assign(reply, { text, suggestion, updatedAt: ts, editedBy: user.username });
-      if (target.acceptedSource === replyId && !suggestion) clearAcceptance(target, 'open');
       target.updatedAt = ts;
       return result('edit_reply', target, { reply, comment: target }, { replyId, text: (text || suggestion).slice(0, 140) });
     }
     if (method === 'DELETE') {
+      requireEdit(user, reply);
       target.replies.splice(index, 1);
-      if (target.acceptedSource === replyId) clearAcceptance(target, 'open');
+      invalidateAcceptance(target, replyId, reply.suggestion);
       target.updatedAt = ts;
       return result('delete_reply', target, { comment: target }, { replyId });
     }

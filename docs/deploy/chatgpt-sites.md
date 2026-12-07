@@ -20,7 +20,7 @@ Fineleaf's `dist/worker/` build is designed to drop cleanly into Workers/D1 envi
 
 4. **Configure Environment Variables / Secrets**:
    - `AUTH_MODE`: `passcode` or `accounts`
-   - `AUTH_PASSCODE` (if `passcode`) or `AUTH_ALLOW_SIGNUP` / `AUTH_INVITE_CODE` (if `accounts`)
+   - `AUTH_PASSCODE_OWNER`, `AUTH_PASSCODE_AUTHOR`, and `AUTH_PASSCODE_REVIEWER` for `passcode` mode. For `accounts` mode, use `AUTH_ALLOW_SIGNUP` and the optional `AUTH_INVITE_AUTHOR` and `AUTH_INVITE_REVIEWER`.
    - `SYNC_API_KEY` (strong random secret for CLI sync)
    - `AUTH_TOKEN_SECRET` (32+ byte signing secret)
 

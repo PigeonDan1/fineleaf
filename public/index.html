@@ -34,6 +34,7 @@
         <button type="button" class="auth-tab" data-auth-tab="register" data-i18n="register"></button>
       </div>
       <div id="auth-error" class="auth-error" role="alert" hidden></div>
+      <p id="auth-share-notice" class="auth-notice" role="status" hidden></p>
       <form id="auth-form">
         <div id="field-identifier" class="field" hidden>
           <label for="auth-identifier" data-i18n="identifier"></label>
@@ -107,6 +108,8 @@
         <div class="user-pill" id="user-pill">
           <span class="user-avatar" id="user-avatar" aria-hidden="true"></span>
           <span id="user-name-label"></span>
+          <span id="user-role-badge" class="user-role-badge"></span>
+          <button id="btn-share-links" class="logout-btn" type="button" data-i18n="shareLinks" hidden></button>
           <button id="btn-edit-name" class="logout-btn" data-i18n="editName" hidden></button>
           <button id="btn-logout" class="logout-btn" data-i18n="signOut"></button>
         </div>
@@ -297,7 +300,14 @@
     </div>
   </div>
 
-  <dialog id="name-dialog" class="auth-card" aria-labelledby="name-heading">
+  <dialog id="share-links-dialog" class="auth-card workspace-dialog" aria-labelledby="share-links-heading">
+    <h2 id="share-links-heading" data-i18n="shareLinks"></h2>
+    <div id="share-links-list" class="share-links-list"></div>
+    <form method="dialog" class="workspace-dialog-actions">
+      <button type="submit" class="btn-ghost" data-i18n="close"></button>
+    </form>
+  </dialog>
+  <dialog id="name-dialog" class="auth-card workspace-dialog" aria-labelledby="name-heading">
     <form id="name-form">
       <div class="field">
         <label id="name-heading" for="name-input" data-i18n="displayName"></label>

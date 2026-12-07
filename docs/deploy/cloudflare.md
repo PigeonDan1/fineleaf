@@ -36,9 +36,12 @@ Run Fineleaf globally at the edge with zero servers to maintain, backed by Cloud
    npx wrangler secret put SYNC_API_KEY
    npx wrangler secret put AUTH_TOKEN_SECRET
    # If AUTH_MODE = "passcode":
-   npx wrangler secret put AUTH_PASSCODE
+   npx wrangler secret put AUTH_PASSCODE_OWNER
+   npx wrangler secret put AUTH_PASSCODE_AUTHOR
+   npx wrangler secret put AUTH_PASSCODE_REVIEWER
    # Or if AUTH_MODE = "accounts" (set AUTH_MODE = "accounts" in wrangler.toml [vars]):
-   npx wrangler secret put AUTH_INVITE_CODE
+   npx wrangler secret put AUTH_INVITE_AUTHOR
+   npx wrangler secret put AUTH_INVITE_REVIEWER
    ```
 
 6. **Deploy & Push PDF**:

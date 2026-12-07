@@ -2,7 +2,7 @@ import { describe, locate } from './anchors.mjs';
 import { paperBlocks, validId } from './paper.mjs';
 
 import { fail, sha256 } from './http.mjs';
-import { aiAuthor } from './mutate.mjs';
+import { aiAuthor, invalidateAcceptance } from './mutate.mjs';
 
 const invalid = message => fail('ERR_SYNC_INPUT', message);
 
@@ -50,7 +50,7 @@ export async function syncPaper(db, state, body, previousPaper, user) {
   const previous = paperBlocks(previousPaper);
   const oldText = new Map(previous.map(b => [b.id,b.text]));
   const entries = [], archived = [], occupied = new Map();
-  const ts = new Date().toISOString(), actor = {type:'user', name:user};
+  const ts = new Date().toISOString(), actor = {type:'user', name:user.username};
   for (const c of state.comments) {
     if (applied.has(c.id)) {
       archived.push(c.id);
@@ -99,12 +99,13 @@ export async function syncComments(db, state, body, paper, user) {
     let target = state.comments.find(c => c.id === input.id);
     if (target && target.author?.type !== 'ai') invalid('Comment ID belongs to a user');
     const root = target ? {...target} : {id:input.id, replies:[], status:'open', acceptedSource:null,
-      author:aiAuthor(input.author), createdAt:ts};
+      author:aiAuthor(input.author, user.actorId), createdAt:ts};
     for (const key of editable) if (Object.hasOwn(input,key)) {
       if (typeof input[key] !== 'string') invalid('Invalid comment field: ' + key);
       root[key] = input[key];
     }
     if (!root.comment?.trim() && !root.suggestion?.trim()) invalid('Missing comment or suggestion');
+    invalidateAcceptance(root, 'root', target?.suggestion, root.suggestion);
     const sourceChanged = !target || ['blockId','anchorStart','anchorEnd','quote','anchorExact']
       .some(key => key in input && input[key] !== target[key]);
     const contextChanged = target && ['prefix','suffix','anchorOffset'].some(key => key in input && input[key] !== target[key]);
@@ -119,7 +120,7 @@ export async function syncComments(db, state, body, paper, user) {
     if (target && JSON.stringify(root) === JSON.stringify(target)) continue;
     root.updatedAt=ts;
     if (target) Object.assign(target,root); else state.comments.push(root);
-    entries.push({ts,actor:{type:'user',name:user},action:'sync_comment',commentId:root.id,title:root.title});
+    entries.push({ts,actor:{type:'user',name:user.username},action:'sync_comment',commentId:root.id,title:root.title});
   }
   return {statements:[], entries, data:{updated:entries.length}};
 }

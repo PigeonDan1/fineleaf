@@ -24,7 +24,9 @@ const [paper, map, pdf, seedText] = await Promise.all([
 const seed = JSON.parse(seedText);
 const seedHash = createHash('sha256').update(seedText).digest('hex');
 const browser = await launchChromium();
-const syncKey = randomUUID(), passcode = randomUUID(), inviteCode = randomUUID(), password = randomUUID();
+const syncKey = randomUUID(), password = randomUUID();
+const ownerPasscode = randomUUID(), authorPasscode = randomUUID(), reviewerPasscode = randomUUID() + '+#&';
+const authorInvite = randomUUID(), reviewerInvite = randomUUID();
 
 function address(server) {
   return 'http://127.0.0.1:' + server.address().port;
@@ -33,7 +35,9 @@ function address(server) {
 async function live(mode, options = {}) {
   const server = startServer({
     PORT: '0', AUTH_MODE: mode, FINELEAF_DB_PATH: ':memory:',
-    FINELEAF_FIGURES_DIR: join(demoPath, 'figures'), AUTH_PASSCODE: passcode, AUTH_INVITE_CODE: inviteCode,
+    FINELEAF_FIGURES_DIR: join(demoPath, 'figures'),
+    AUTH_PASSCODE_OWNER: ownerPasscode, AUTH_PASSCODE_AUTHOR: authorPasscode, AUTH_PASSCODE_REVIEWER: reviewerPasscode,
+    AUTH_INVITE_AUTHOR: authorInvite, AUTH_INVITE_REVIEWER: reviewerInvite,
     SYNC_API_KEY: syncKey, ...options,
   });
   await once(server, 'listening');
@@ -720,6 +724,7 @@ try {
       await page.goto(origin + '/?lang=en');
       await visible(page, '#app');
       assert.equal(await page.locator('#auth-gate').isVisible(), false);
+      await textIs(page, '#user-role-badge', 'Owner');
       await page.locator('#btn-edit-name').click();
       await page.locator('#name-input').fill('Ada Reviewer');
       await page.locator('#name-form button[type="submit"]').click();
@@ -739,6 +744,7 @@ try {
 
       await page.locator('#btn-lang').click();
       await textIs(page, '#btn-toggle-text', '正文');
+      await textIs(page, '#user-role-badge', '所有者');
       assert.equal(await page.locator('html').getAttribute('lang'), 'zh-CN');
       await page.locator('#btn-lang').click();
       await textIs(page, '#btn-toggle-text', 'Text');
@@ -762,7 +768,13 @@ try {
   const shared = await live('passcode');
   try {
     const origin = address(shared);
+    const section = 'sec-attention-visualizations';
+    let reviewerLink;
     await checkedPage(async page => {
+      await page.goto(origin + '/?code=query-value#' + section);
+      await visible(page, '#auth-gate');
+      assert.equal(new URL(page.url()).hash, '#' + section);
+      assert.equal(await page.locator('#auth-passcode').inputValue(), '');
       await page.goto(origin + '/');
       await visible(page, '#auth-gate');
       await page.locator('#auth-username').fill('Coauthor');
@@ -772,9 +784,19 @@ try {
       await page.locator('#auth-lang-btn').click();
       await textIs(page, '#auth-error', '共享口令不正确。');
       await page.locator('#auth-lang-btn').click();
-      await page.locator('#auth-passcode').fill(passcode);
+      await page.locator('#auth-passcode').fill(ownerPasscode);
       await page.locator('#auth-submit').click();
       await visible(page, '#app');
+      await textIs(page, '#user-role-badge', 'Owner');
+      await page.locator('#btn-share-links').click();
+      const dialog = page.getByRole('dialog', {name:'Share Links'});
+      await dialog.getByRole('button', {name:'Copy Author link'}).click();
+      await textIs(page, '#toast', 'Share link copied');
+      assert.equal(await page.evaluate(() => navigator.clipboard.readText()), origin + '/#code=' + authorPasscode);
+      await dialog.getByRole('button', {name:'Copy Reviewer link'}).click();
+      reviewerLink = await page.evaluate(() => navigator.clipboard.readText());
+      assert.equal(reviewerLink, origin + '/#code=' + encodeURIComponent(reviewerPasscode));
+      await dialog.getByRole('button', {name:'Close', exact:true}).click();
       await upload(origin);
 
       const loaded = page.waitForResponse(paperRoute);
@@ -792,7 +814,9 @@ try {
 
       await page.locator(footnoteCall).click();
       await visible(page, '#paper-popover');
-      await postNote(page, '#paper-popover .entry-text', 'To illustrate why', 'Live footnote selection');
+      const noteCard = await postNote(page, '#paper-popover .entry-text', 'To illustrate why', 'Live footnote selection', 'Owner proposal.');
+      const noteId = await noteCard.getAttribute('data-comment-id');
+      assert.ok(noteId);
       await visible(page, '#paper-popover .ann-mark');
       await page.waitForLoadState('networkidle');
       await page.reload();
@@ -801,8 +825,106 @@ try {
       await page.locator(footnoteCall).click();
       await visible(page, '#paper-popover .ann-mark');
       await noOverflow(page, workspace);
-    }, {invalidPasscode:true});
-    console.log('PASS live passcode: invalid and valid sign-in, paper and PDF upload, canvas and highlights, PDF download, pinned footnote note and reload');
+      await page.goto(origin + '/?lang=en#' + section);
+      await page.waitForFunction(id => {
+        const stage = document.querySelector('#paper-stage');
+        const target = document.getElementById(id);
+        return document.activeElement === target && stage.scrollTop > 1000 &&
+          target.getBoundingClientRect().top < stage.getBoundingClientRect().bottom;
+      }, section);
+      assert.equal(new URL(page.url()).hash, '#' + section);
+      await page.locator('#status-filter button[data-status="accepted"]').click();
+      await countIs(page, `.comment-card[data-comment-id="${noteId}"]`, 0);
+      await page.evaluate(id => { location.hash = 'thread-' + id; }, noteId);
+      await visible(page, '#status-filter button[data-status="all"].active');
+      await visible(page, `.comment-card[data-comment-id="${noteId}"].is-active`);
+      await page.goto(origin + '/?lang=en#thread-' + noteId);
+      await visible(page, `.comment-card[data-comment-id="${noteId}"].is-active`);
+      await page.waitForFunction(id => {
+        const canvas = document.querySelector('#margin-canvas');
+        const card = canvas?.querySelector(`.comment-card[data-comment-id="${CSS.escape(id)}"].is-active`);
+        if (!canvas || !card) return false;
+        const pane = canvas.getBoundingClientRect();
+        const box = card.getBoundingClientRect();
+        return box.top >= pane.top && box.bottom <= pane.bottom;
+      }, noteId);
+      assert.equal(new URL(page.url()).hash, '#thread-' + noteId);
+      await page.goto(reviewerLink);
+      await visible(page, '#app');
+      await textIs(page, '#user-role-badge', 'Owner');
+      assert.equal(new URL(page.url()).hash, '');
+      await page.locator('#btn-logout').click();
+      await visible(page, '#auth-gate');
+      assert.equal(await page.locator('#auth-passcode').inputValue(), '');
+      assert.equal(await page.locator('#auth-share-notice').isVisible(), false);
+    }, {invalidPasscode:true, permissions:['clipboard-read','clipboard-write']});
+    console.log('PASS live passcode owner: sign-in, role badge, copy share links, PDF, footnote reload, anchor navigation and clean share-link logout');
+    await checkedPage(async page => {
+      await page.goto(origin + '/');
+      await visible(page, '#auth-passcode');
+      await page.locator('#auth-username').fill('Owner');
+      await page.locator('#auth-passcode').fill(ownerPasscode);
+      await page.locator('#auth-submit').click();
+      await textIs(page, '#user-role-badge', 'Owner');
+
+      const shareRoute = '**/api/admin/share-links';
+      const ready = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      await page.route(shareRoute, async route => {
+        const response = await route.fetch();
+        ready.resolve(response.status());
+        await release.promise;
+        await route.fulfill({response});
+      }, {times:1});
+      await page.locator('#btn-share-links').click();
+      const delivered = page.waitForResponse(shareRoute);
+      try {
+        assert.equal(await ready.promise, 200);
+        await page.locator('#btn-logout').click();
+        await visible(page, '#auth-gate');
+      } finally {
+        release.resolve();
+      }
+      await (await delivered).finished();
+      await page.waitForFunction(() => !document.querySelector('#btn-share-links').disabled);
+      await countIs(page, '#share-links-dialog[open], #share-links-list > *', 0);
+      const html = await page.content();
+      for (const code of [authorPasscode, reviewerPasscode]) {
+        assert.ok(!html.includes(code) && !html.includes(encodeURIComponent(code)));
+      }
+    });
+    console.log('PASS live passcode owner: an in-flight share-links response is discarded after sign-out');
+    await checkedPage(async page => {
+      const target = new URL(reviewerLink);
+      target.searchParams.set('lang', 'en');
+      await page.goto(target.href);
+      await visible(page, '#auth-share-notice');
+      assert.equal(page.url(), origin + '/?lang=en');
+      assert.equal(await page.locator('#auth-passcode').inputValue(), reviewerPasscode);
+      await page.locator('#auth-username').fill('Coauthor');
+      await page.locator('#auth-submit').click();
+      await textIs(page, '#user-role-badge', 'Reviewer');
+      assert.equal(await page.locator('#btn-share-links').isVisible(), false);
+      const other = page.locator('.comment-card').filter({hasText:'Live footnote selection'});
+      await other.waitFor();
+      assert.equal(await other.locator('[data-act-edit], [data-act-delete]').count(), 0);
+
+      const own = await postNote(page, plainBlock, plainPhrase, 'Reviewer selection', 'Reviewer proposal.');
+      await visible(page, '[data-act-edit]');
+      assert.equal(await own.locator('[data-act-delete]').count(), 1);
+      await countIs(page, '[data-accept-source], [data-act-dismiss]', 0);
+      await own.locator('[data-act-reply]').first().click();
+      await own.locator('textarea[name="text"]').fill('A reviewer reply.');
+      await own.locator('form button[type="submit"]').click();
+      await own.locator('[data-reply-edit]').waitFor();
+      assert.equal(await own.locator('[data-reply-del]').count(), 1);
+      await page.reload();
+      await textIs(page, '#user-role-badge', 'Reviewer');
+      await own.getByText('Reviewer selection', {exact:true}).click();
+      await own.locator('[data-act-edit]').waitFor();
+      await countIs(page, '[data-accept-source], [data-act-dismiss]', 0);
+    });
+    console.log('PASS live passcode reviewer: URL cleanup, passcode autofill, same-name isolation, own-note controls and reviewer restrictions');
   } finally {
     await new Promise(done => shared.close(done));
   }
@@ -814,26 +936,46 @@ try {
       await page.goto(origin + '/');
       await visible(page, '#auth-tabs');
       await page.locator('[data-auth-tab="register"]').click();
-      await page.locator('#auth-email').fill('reviewer@example.test');
-      await page.locator('#auth-username').fill('First Reviewer');
+      await page.locator('#auth-email').fill('owner@example.test');
+      await page.locator('#auth-username').fill('First Owner');
       await page.locator('#auth-password').fill(password);
-      await page.locator('#auth-invite-code').fill(inviteCode);
+      await page.locator('#auth-invite-code').fill(authorInvite);
       const registered = page.waitForResponse('**/api/auth/register');
       await page.locator('#auth-submit').click();
-      assert.equal((await (await registered).json()).role, 'admin');
-      await visible(page, '#user-pill[data-role="admin"]');
+      assert.equal((await (await registered).json()).currentRole, 'owner');
+      await textIs(page, '#user-role-badge', 'Owner');
       await page.locator('#btn-logout').click();
       await visible(page, '#auth-gate');
-      await page.locator('#auth-identifier').fill('reviewer@example.test');
+      await page.locator('#auth-identifier').fill('owner@example.test');
       await page.locator('#auth-password').fill(password);
       await page.locator('#auth-submit').click();
-      await visible(page, '#user-pill[data-role="admin"]');
+      await textIs(page, '#user-role-badge', 'Owner');
+      await page.waitForLoadState('networkidle');
       await postNote(page, plainBlock, plainPhrase, 'Account selection');
       await page.reload();
       await page.getByText('Account selection', {exact:true}).waitFor();
       await noOverflow(page, workspace);
-    });
-    console.log('PASS live accounts: invite registration grants first-user admin, sign-out, email sign-in, persistent mutation');
+      await page.locator('#btn-share-links').click();
+      await page.getByRole('button', {name:'Copy Author link'}).click();
+      await textIs(page, '#toast', 'Share link copied');
+      const inviteLink = await page.evaluate(() => navigator.clipboard.readText());
+      assert.equal(inviteLink, origin + '/#code=' + authorInvite);
+      await page.getByRole('button', {name:'Close', exact:true}).click();
+      await page.locator('#btn-logout').click();
+      await page.goto(inviteLink);
+      await visible(page, '#auth-share-notice');
+      assert.equal(page.url(), origin + '/');
+      assert.equal(await page.locator('[data-auth-tab="register"]').getAttribute('aria-pressed'), 'true');
+      assert.equal(await page.locator('#auth-invite-code').inputValue(), authorInvite);
+      await page.locator('#auth-email').fill('author@example.test');
+      await page.locator('#auth-username').fill('Second Author');
+      await page.locator('#auth-password').fill(password);
+      await page.locator('#auth-submit').click();
+      await textIs(page, '#user-role-badge', 'Author');
+      assert.equal(await page.locator('#btn-share-links').isVisible(), false);
+      await countIs(page, '[data-act-edit], [data-act-delete]', 0);
+    }, {permissions:['clipboard-read','clipboard-write']});
+    console.log('PASS live accounts: first-user ownership, email sign-in, Author invite link and restricted editing');
   } finally {
     await new Promise(done => accounts.close(done));
   }

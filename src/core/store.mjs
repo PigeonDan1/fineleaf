@@ -1,8 +1,9 @@
 import { paperBlocks, validId } from './paper.mjs';
 import { decode64, encode64, fail, sha256, unhex } from './http.mjs';
 import { pdfStatements, checkMap } from './pdf.mjs';
+import { isRole } from './roles.mjs';
 
-const epoch = "(SELECT value FROM review_config WHERE name='snapshot_epoch')";
+export const snapshotEpoch = "(SELECT value FROM review_config WHERE name='snapshot_epoch')";
 const jsonValue = value => JSON.stringify(value);
 const sqliteFold = text => text.replace(/[A-Z]/g, letter => letter.toLowerCase());
 const optionalStrings = (object, keys) => keys.every(key => object[key] == null || typeof object[key] === 'string');
@@ -35,7 +36,7 @@ export async function initialize(db, seedPaper, seedComments = []) {
 
 export async function readState(db, includePaper = false) {
   const [meta, roots, replies] = await db.batch([
-    db.prepare(`SELECT version, ${epoch} AS epoch, hash AS paperHash ${includePaper ? ',document' : ''}
+    db.prepare(`SELECT version, ${snapshotEpoch} AS epoch, hash AS paperHash ${includePaper ? ',document' : ''}
       FROM review_revision LEFT JOIN review_paper USING(id) WHERE review_revision.id=1`),
     db.prepare('SELECT payload FROM review_comments WHERE archived=0 ORDER BY rowid'),
     db.prepare(`SELECT r.comment_id,r.payload FROM review_replies r JOIN review_comments c
@@ -49,7 +50,7 @@ export async function readState(db, includePaper = false) {
 
 // Read the revision and one active thread from the same SQLite snapshot.
 export async function readThread(db, id) {
-  const row = await db.prepare(`SELECT v.version, ${epoch} AS epoch, c.payload,
+  const row = await db.prepare(`SELECT v.version, ${snapshotEpoch} AS epoch, c.payload,
       (SELECT json_group_array(json(payload)) FROM (
         SELECT payload FROM review_replies WHERE comment_id=c.id ORDER BY rowid
       )) AS replies
@@ -95,7 +96,7 @@ export async function commit(db, state, statements, entries) {
   // A stale writer violates the named CHECK, rolling back its entire D1 batch.
   try {
     await db.batch([
-      db.prepare(`UPDATE review_revision SET version=CASE WHEN version=? AND ${epoch}=? THEN version+1 ELSE -1 END WHERE id=1`).bind(state.version, state.epoch),
+      db.prepare(`UPDATE review_revision SET version=CASE WHEN version=? AND ${snapshotEpoch}=? THEN version+1 ELSE -1 END WHERE id=1`).bind(state.version, state.epoch),
       ...statements,
       db.prepare('INSERT INTO review_audit(entry) SELECT value FROM json_each(?)').bind(JSON.stringify(entries)),
     ]);
@@ -141,7 +142,7 @@ export async function importSnapshot(db, snapshot) {
   const { schemaVersion, revision, paper, comments, replies, audit, users, pdf } = snapshot;
   const invalid = () => fail('ERR_SNAPSHOT', 'Invalid Fineleaf snapshot');
   if (schemaVersion !== 1 || !Number.isSafeInteger(revision) || revision < 0 ||
-      ![comments, replies, audit].every(Array.isArray) || (users !== undefined && !Array.isArray(users))) invalid();
+      ![comments, replies, audit, users].every(Array.isArray)) invalid();
   const writes = ['replies', 'comments', 'audit', 'paper', 'pdf', 'pdf_chunks', 'presence']
     .map(table => db.prepare('DELETE FROM review_' + table));
   function insert(sql, rows) {
@@ -179,19 +180,21 @@ export async function importSnapshot(db, snapshot) {
     auditIds.add(row.id);
   }
   insert('INSERT INTO review_audit VALUES(?,?)', audit.map(row => [row.id, jsonValue(row.entry)]));
-  if (users !== undefined) {
+  {
     const ids = new Set(), emails = new Set(), names = new Set();
+    let hasOwner = false;
     for (const user of users) {
       if (!validId(user?.id) || ids.has(user.id) ||
           (user.email !== null && (typeof user.email !== 'string' || emails.has(sqliteFold(user.email)))) ||
           typeof user.username !== 'string' || user.username.length < 2 || user.username.length > 40 ||
-          names.has(sqliteFold(user.username)) || !['admin', 'reviewer'].includes(user.role) ||
+          names.has(sqliteFold(user.username)) || !isRole(user.role) || (hasOwner && user.role === 'owner') ||
           !Number.isSafeInteger(user.token_version) || user.token_version < 1 ||
           typeof user.created_at !== 'string' ||
           !/^pbkdf2_sha256\$100000\$[A-Za-z0-9+/]{22}==\$[A-Za-z0-9+/]{43}=$/.test(user.password_hash)) invalid();
       ids.add(user.id);
       if (user.email !== null) emails.add(sqliteFold(user.email));
       names.add(sqliteFold(user.username));
+      hasOwner ||= user.role === 'owner';
     }
     writes.push(db.prepare('DELETE FROM review_users'));
     insert('INSERT INTO review_users VALUES(?,?,?,?,?,?,?)',
@@ -208,6 +211,7 @@ export async function importSnapshot(db, snapshot) {
   }
   writes.push(db.prepare('UPDATE review_revision SET version=? WHERE id=1').bind(revision));
   writes.push(db.prepare("UPDATE review_config SET value=? WHERE name='snapshot_epoch'").bind(crypto.randomUUID()));
+  writes.push(db.prepare("DELETE FROM review_config WHERE name='passcode_versions'"));
   await db.batch(writes);
   return { revision };
 }

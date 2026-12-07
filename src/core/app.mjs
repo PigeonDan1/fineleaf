@@ -1,10 +1,15 @@
-import { adminUsers, authenticate, login, settings } from './auth.mjs';
+import { adminUsers, authenticate, login, publicSettings, requireUserSchema, settings, shareLinks } from './auth.mjs';
 import { InputError, fail, json, readBody, sha256 } from './http.mjs';
 import { mutate } from './mutate.mjs';
 import { emptyPaper, paperBlocks } from './paper.mjs';
 import { preparePdf, servePdf } from './pdf.mjs';
+import { canManageWorkspace, identity } from './roles.mjs';
 import { changeRows, commit, exportSnapshot, importSnapshot, initialize, readState, readThread } from './store.mjs';
 import { checkOverlap, syncComments, syncPaper } from './sync.mjs';
+
+const authActions = new Map([
+  ['/api/auth/login', 'login'], ['/api/auth/guest', 'guest'], ['/api/auth/register', 'register'],
+]);
 
 async function presence(db, user) {
   const cutoff = Date.now() - 12_000;
@@ -44,40 +49,41 @@ export function createApp({ seedPaper, seedComments = [], staticAsset = () => nu
       return await staticAsset(pathname, request, env) ?? new Response('Not found', { status: 404 });
     }
     const db = env.DB;
+    await requireUserSchema(db);
     await initialize(db, seedPaper, seedComments);
-    const config = settings(env);
     if (method === 'GET' && pathname === '/api/health') {
       const counts = await db.prepare(`SELECT COUNT(*) AS comments, COUNT(*) FILTER (
         WHERE json_extract(payload,'$.anchorStatus')='orphaned') AS orphaned FROM review_comments WHERE archived=0`).first();
       return json({ ok: true, ...counts, online: (await presence(db)).length });
     }
+    const config = await settings(env);
     if (method === 'GET' && pathname === '/api/config') {
       const paper = await db.prepare(`SELECT document->>'$.title' AS title,
         document->>'$.defaultLang' AS lang FROM review_paper WHERE id=1`).first();
-      return json({ ok: true, appName: 'Fineleaf', ...config,
-        defaultLang: paper?.lang || env.FINELEAF_DEFAULT_LANG || env.DEFAULT_LANG || 'en',
+      return json({ ok: true, appName: 'Fineleaf', ...publicSettings(config),
+        defaultLang: paper?.lang || env.FINELEAF_DEFAULT_LANG || 'en',
         paperTitle: paper?.title ?? seedPaper?.title ?? '' });
     }
-    const action = new Map([
-      ['/api/auth', 'login'], ['/api/auth/login', 'login'],
-      ['/api/auth/guest', 'guest'], ['/api/auth/register', 'register'],
-    ]).get(pathname);
+    const action = authActions.get(pathname);
     if (method === 'POST' && action) {
       const body = config.authMode === 'none' && !request.body ? {} : await readBody(request, 8192);
-      return json(await login(env, config, body, action), action === 'register' ? 201 : 200);
+      return json(await login(env, config, body, action, request), action === 'register' ? 201 : 200);
     }
 
-    const user = await authenticate(request, env, config.authMode);
+    const user = await authenticate(request, env, config);
     if (!user) fail('ERR_UNAUTHORIZED', 'Sign in to continue', 401);
-    const administrator = user.sync || user.role === 'admin';
-    const accountRoute = pathname.match(/^\/api\/admin\/users(?:\/([^/]+))?$/);
-    if (accountRoute || pathname.startsWith('/api/db/') || pathname.startsWith('/api/sync/')) {
-      if (!administrator) fail('ERR_FORBIDDEN', 'Administrator or sync access is required', 403);
+    if (/^\/api\/(admin|db|sync)\//.test(pathname) && !canManageWorkspace(user.role)) {
+      fail('ERR_FORBIDDEN', 'Workspace owner access is required', 403);
     }
+    if (method === 'GET' && pathname === '/api/admin/share-links') {
+      if (user.sync) fail('ERR_FORBIDDEN', 'Sign in as the workspace owner to view share links', 403);
+      return json(shareLinks(config));
+    }
+    const accountRoute = pathname.match(/^\/api\/admin\/users(?:\/([^/]+))?$/);
     if (accountRoute) {
       const id = accountRoute[1] && decodeURIComponent(accountRoute[1]);
       const body = ['POST', 'PATCH'].includes(method) ? await readBody(request, 8192) : {};
-      return json(await adminUsers(db, method, id, body));
+      return json(await adminUsers(db, method, id, body, user));
     }
     if (method === 'GET' && pathname === '/api/db/export') return json(await exportSnapshot(db));
     if (method === 'POST' && pathname === '/api/db/import') {
@@ -96,7 +102,7 @@ export function createApp({ seedPaper, seedComments = [], staticAsset = () => nu
     if (method === 'GET' && ['/api/state', '/api/comments'].includes(pathname)) {
       const [state, onlineUsers] = await Promise.all([readState(db), presence(db, user)]);
       const { version, paperHash, comments } = state;
-      return json({ ok: true, version, paperHash, comments, onlineUsers, currentUser: user.username });
+      return json({ ok: true, version, paperHash, comments, onlineUsers, ...identity(user) });
     }
     if (method === 'GET' && pathname === '/api/history') {
       const { results } = await db.prepare('SELECT entry FROM review_audit ORDER BY id DESC LIMIT 200').all();
@@ -124,7 +130,7 @@ export function createApp({ seedPaper, seedComments = [], staticAsset = () => nu
             action: 'sync_pdf', title: 'PDF updated', hash: result.data.hash }];
         } else {
           const sync = pathname === '/api/sync/paper' ? syncPaper : syncComments;
-          result = await sync(db, state, body, paper, user.username);
+          result = await sync(db, state, body, paper, user);
         }
       } else {
         result = mutate({ method, pathname, body, user, state });

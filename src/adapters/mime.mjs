@@ -8,3 +8,5 @@ const types = {
 export const contentType = file => types[file.split('.').at(-1).toLowerCase()] || 'application/octet-stream';
 
 export const isFigure = file => /^[\w.-]+\.(png|jpe?g|webp|svg)$/i.test(file);
+
+export const sharedAssets = ['/core/roles.mjs', '/core/roles.json'];

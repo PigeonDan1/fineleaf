@@ -1,10 +1,12 @@
 import { InputError, json, readBody, sha256 } from './core/http.mjs';
 import { mutate } from './core/mutate.mjs';
 import { paperBlocks } from './core/paper.mjs';
+import { identity } from './core/roles.mjs';
 import { checkOverlap } from './core/sync.mjs';
 
 const storageKey = 'fineleaf_demo_state_v1';
 const defaultUser = 'You';
+const demoUser = username => ({username, role:'owner', actorId:'demo'});
 
 async function asset(path, options) {
   const response = await fetch(new URL(path, import.meta.url), options);
@@ -80,7 +82,7 @@ async function handle(request, pathname) {
     return json({ok: true, appName: 'Fineleaf', authMode: 'none', allowSignup: false, inviteRequired: false,
       defaultUser, defaultLang: 'en', paperTitle: paper.title});
   }
-  if (['/api/auth/guest', '/api/auth/login', '/api/auth'].includes(pathname) && method === 'POST') {
+  if (['/api/auth/guest', '/api/auth/login'].includes(pathname) && method === 'POST') {
     const body = request.body ? await readBody(request, 8192) : {};
     return serialize(async () => {
       const state = await readState();
@@ -88,7 +90,7 @@ async function handle(request, pathname) {
       if (/[\p{Cc}]/u.test(username)) throw new InputError('ERR_USERNAME', 'Invalid display name');
       state.username = username || state.username;
       saveState(state);
-      return json({ok: true, token: 'demo', tokenType: 'Bearer', username: state.username, role: 'reviewer', authMode: 'none'});
+      return json({ok: true, token: 'demo', tokenType: 'Bearer', ...identity(demoUser(state.username)), authMode: 'none'});
     });
   }
   if (pathname === '/api/auth/register' && method === 'POST') {
@@ -97,6 +99,7 @@ async function handle(request, pathname) {
   if (pathname === '/api/paper' && method === 'GET') {
     return new Response(source, {headers: {'Content-Type': 'application/json', 'X-Paper-Hash': hash}});
   }
+  if (method === 'GET' && pathname === '/api/admin/share-links') return json({ok: true, links: []});
   if (['GET', 'HEAD'].includes(method)) {
     if (pathname === '/api/pdf/map') return method === 'GET' ? json(await fetchPdfMap()) : new Response();
     if (pathname === '/api/pdf') {
@@ -108,16 +111,17 @@ async function handle(request, pathname) {
   const read = method === 'GET';
   const work = async () => {
     const state = await readState();
+    const user = demoUser(state.username);
     if (read && ['/api/state', '/api/comments'].includes(pathname)) {
       return json({ok: true, version: state.version, paperHash: hash, comments: state.comments,
-        onlineUsers: [...new Set([state.username, 'Alice', 'Bob'])], currentUser: state.username});
+        onlineUsers: [...new Set([state.username, 'Alice', 'Bob'])], ...identity(user)});
     }
     if (read && pathname === '/api/history') return json({ok: true, entries: state.history});
     if (!/^\/api\/comments(?:\/|$)/.test(pathname)) throw new InputError('ERR_ROUTE', 'Unknown API endpoint', 404);
 
     const body = ['POST', 'PATCH'].includes(method) ? await readBody(request, 1_500_000) : {};
     const before = structuredClone(state.comments);
-    const result = mutate({method, pathname, body, user: {username: state.username, role: 'reviewer'}, state});
+    const result = mutate({method, pathname, body, user, state});
     const item = result.data.comment;
     const creating = method === 'POST' && pathname === '/api/comments';
     const restoring = method === 'PATCH' && ['open', 'accepted'].includes(body.status) &&

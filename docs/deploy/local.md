@@ -15,7 +15,7 @@ The simplest way to run Fineleaf — zero `npm install` dependencies, single WAL
      --tex /abs/path/to/paper/main.tex \
      --pdf /abs/path/to/paper/main.pdf
    ```
-   Edit `.env` to choose your `AUTH_MODE` (`none` for solo local, `passcode` for team sharing, or `accounts` for full user accounts).
+   Edit `.env` to choose your `AUTH_MODE` (`none` for solo local, `passcode` for team sharing with separate role codes, or `accounts` for persistent user accounts). The [authentication guide](../auth-and-sync.md) covers share links and account setup.
 
 2. **Parse LaTeX & verify locally**:
    ```bash

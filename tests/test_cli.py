@@ -68,7 +68,7 @@ class CLITests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.env = {key: value for key, value in os.environ.items()
-                    if not key.startswith(("AUTH_", "REVIEW_", "FINELEAF_", "SYNC_"))}
+                    if not key.startswith(("AUTH_", "FINELEAF_", "SYNC_"))}
         self.env.update(HOST="127.0.0.1", PORT="0")
         self.tex = self.root / "fixture.tex"
         self.tex.write_text(r"""
@@ -116,8 +116,8 @@ A complete first paragraph exercises publication through the combined command li
             process.kill()
             process.communicate(timeout=3)
 
-    def read_api(self, path, actor="CLI Fixture"):
-        request = urllib.request.Request(self.url + path, headers={"X-Sync-Actor": actor})
+    def read_api(self, path):
+        request = urllib.request.Request(self.url + path, headers={"X-Sync-Key": self.env["SYNC_API_KEY"]})
         with urllib.request.urlopen(request, timeout=4) as response:
             return json.load(response)
 
@@ -129,6 +129,13 @@ A complete first paragraph exercises publication through the combined command li
         config = self.root / "paper.config.json"
         original = env.read_text()
         self.assertRegex(original, r"SYNC_API_KEY=\S{24,}")
+        settings = dict(line.split("=", 1) for line in original.splitlines() if line and not line.startswith("#"))
+        codes = [settings[f"AUTH_PASSCODE_{role}"] for role in ("OWNER", "AUTHOR", "REVIEWER")]
+        self.assertEqual(len(set(codes)), 3)
+        self.assertTrue(all(len(code) >= 24 for code in codes))
+        self.assertRegex(settings["AUTH_TOKEN_SECRET"], r"^[0-9a-f]{64}$")
+        for key in ("AUTH_INVITE_AUTHOR", "AUTH_INVITE_REVIEWER", "AUTH_DEFAULT_USER"):
+            self.assertEqual(settings[key], "")
         self.assertEqual(stat.S_IMODE(env.stat().st_mode), 0o600)
         self.assertEqual(json.loads(config.read_text())["tex"], self.tex.name)
         self.run_cli("init", "--tex", self.root / "different.tex")
@@ -151,6 +158,7 @@ A complete first paragraph exercises publication through the combined command li
             doc.save(compiled)
         self.run_cli("init", "--tex", self.tex, "--pdf", compiled)
         env = self.root / ".env"
+        self.env["SYNC_API_KEY"] = "cli-fixture-sync-key"
         env.write_text("AUTH_MODE=none\nFINELEAF_AGENT_NAME='Fixture Agent'\nFINELEAF_URL=http://127.0.0.1:1\n",
                        encoding="utf-8")
         figures = self.root / "dynamic-figures"
@@ -160,7 +168,9 @@ A complete first paragraph exercises publication through the combined command li
         self.start("none", figures)
         guest = urllib.request.Request(self.url + "/api/auth/guest", method="POST")
         with urllib.request.urlopen(guest, timeout=4) as response:
-            self.assertEqual(json.load(response)["username"], "Author")
+            session = json.load(response)
+            self.assertEqual(session["currentUser"], "Author")
+            self.assertEqual(session["currentRole"], "owner")
         with urllib.request.urlopen(self.url + "/figures/fixture.svg", timeout=4) as response:
             self.assertEqual(response.headers.get_content_type(), "image/svg+xml")
             self.assertEqual(response.read().decode(), svg)
@@ -193,14 +203,27 @@ A complete first paragraph exercises publication through the combined command li
         (self.root / ".env").write_text(f"AUTH_MODE=accounts\nSYNC_API_KEY={key}\n", encoding="utf-8")
         line = self.start("accounts")
         self.assertNotIn(key, line)
-        self.run_cli("user", "add", "--username", "Local Editor", "--role", "admin",
+        self.run_cli("user", "add", "--username", "Local Editor", "--role", "owner",
                      "--email", "local@example.org", "--password", "initial-password")
-        self.assertIn("Local Editor", self.run_cli("user", "list").stdout)
+        self.run_cli("user", "add", "--username", "Second Editor", "--role", "reviewer",
+                     "--password", "second-password")
+        self.assertIn("Second Editor (author)", self.run_cli("user", "role", "Second Editor", "author").stdout)
+        self.assertIn("ERR_OWNER_EXISTS", self.run_cli("user", "role", "Second Editor", "owner", success=False).stderr)
         self.run_cli("user", "passwd", "local@example.org", "--password", "updated-password")
         data = json.dumps({"identifier": "Local Editor", "password": "updated-password"}).encode()
         with urllib.request.urlopen(self.url + "/api/auth/login", data=data, timeout=4) as response:
-            self.assertEqual(json.load(response)["role"], "admin")
+            self.assertEqual(json.load(response)["currentRole"], "owner")
+        self.assertIn("ERR_OWNER_REQUIRED", self.run_cli("user", "delete", "Local Editor", success=False).stderr)
+        self.assertIn("Second Editor (owner)", self.run_cli("user", "transfer-owner", "Second Editor").stdout)
+        listing = self.run_cli("user", "list").stdout
+        self.assertIn("Local Editor\tlocal@example.org\tauthor", listing)
+        self.assertIn("Second Editor\t\towner", listing)
+        with urllib.request.urlopen(self.url + "/api/auth/login", data=data, timeout=4) as response:
+            self.assertEqual(json.load(response)["currentRole"], "author")
         self.run_cli("user", "delete", "Local Editor")
-        self.assertEqual(self.run_cli("user", "list").stdout, "")
         failure = self.run_cli("user", "delete", "Local Editor", success=False)
         self.assertIn("unambiguous account", failure.stderr)
+
+    def test_cli_requires_an_explicit_sync_key_or_token(self):
+        result = self.run_cli("pull", success=False)
+        self.assertIn("Set SYNC_API_KEY or FINELEAF_TOKEN", result.stderr)
