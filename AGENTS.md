@@ -32,16 +32,13 @@ Then ask one concise confirmation covering any unknowns:
    - `none`: Solo local use, no login prompt (`AUTH_MODE=none`).
    - `passcode`: Shared passcode + any display name (`AUTH_MODE=passcode`). Recommended for quick co-author collaboration.
    - `accounts`: Email/username + salted password stored in database, optional invite code (`AUTH_MODE=accounts`). Recommended for long-lived multi-user deployments.
-3. **Paper Source Paths & Compiler Choice**:
-   - Path to main `.tex` file (e.g., `paper/main.tex`)
-   - Optional `.bib` or `.bbl` file and compiled `.aux` file (e.g., `outputs/main.aux`)
-   - Optional compiled `.pdf` path (e.g., `outputs/main.pdf`)
+3. **Paper Folder & Compiler Choice**:
+   - Path to the user's paper folder (auto-detect the main `.tex`, optional `.bib`/`.bbl`, `.aux`, and compiled `.pdf` inside it; ask only if ambiguous).
    - If `doctor` reports no local TeX compiler: confirm whether the user wants to install lightweight **Tectonic** / **TinyTeX**, use **Docker (`texlive/texlive`)**, or compile via **GitHub Actions (`xu-cheng/latex-action`)** / **Overleaf Git sync**.
 4. **Sync Identity**:
    - Agent display name for `FINELEAF_AGENT_NAME` (e.g., `"Codex"`, `"Claude"`, `"Gemini"`).
 5. **Manuscript Parser**:
-   - Check `latexml_oxide` in the doctor report and inspect the main source and its inputs for custom macros or local styles, `amsthm`, algorithm packages, and TikZ.
-   - If LaTeXML-oxide is missing, recommend the standalone download (about 22 MB) and ask whether to install it. On approval, use the checksum-verified command from `doctor`. Keep `parser` set to `auto` unless a specific parser is requested.
+   - If `doctor` reports `latexml_oxide` is missing, offer a simple default-recommended yes/no confirmation to install the standalone binary (~22 MB) using the checksum-verified command from `doctor` (or fall back to the zero-dependency built-in parser if declined). Inspect the paper folder for complex macros, local styles, theorems, algorithms, or TikZ rather than asking the user about LaTeX internals; keep `parser` set to `auto` unless a specific backend is requested.
 
 ---
 
