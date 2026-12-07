@@ -687,11 +687,15 @@ test('Retrying a lost claim response returns the same running flush without anot
   const demoAttempt = crypto.randomUUID();
   const demoFirst = await expect(demoFlush(demoState, 'POST', claim, owner, { attempt: demoAttempt }));
   assert.equal(demoFirst.flush.status, 'running');
+  demoState.history = Array.from({ length: 200 }, (_, i) => ({ action: 'create_comment', index: i }));
   assert.deepEqual(await expect(demoFlush(demoState, 'POST', claim, { ...owner, username: 'Renamed Owner' },
     { attempt: demoAttempt })), demoFirst);
   assert.equal((await expect(demoFlush(demoState, 'POST', claim, owner,
     { attempt: crypto.randomUUID() }))).flush, null);
-  assert.equal(demoState.history.filter(e => e.action === 'claim_flush').length, 1);
+  assert.equal(demoState.history.filter(e => e.action === 'claim_flush').length, 0);
+  await expect(demoFlush(demoState, 'POST', '/api/sync/flushes/' + demoFirst.flush.id + '/complete',
+    owner, { status: 'completed', claimedAt: demoFirst.flush.claimedAt }));
+  assert.equal((await expect(demoFlush(demoState, 'POST', claim, owner, { attempt: demoAttempt }))).flush, null);
 });
 
 test('Flush snapshots round-trip queued and terminal work and release imported running claims', async t => {

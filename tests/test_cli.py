@@ -605,6 +605,8 @@ A complete first paragraph exercises publication through the combined command li
 
     def test_gitignore_covers_root_and_nested_watcher_directories(self):
         for candidate in (
+            "data/live_pull.json",
+            "examples/paper/data/live_pull.json",
             "data/watch/hash/watch_memory.md",
             "examples/paper/data/watch/hash/watch_memory.md",
             "data/watch_state.json",

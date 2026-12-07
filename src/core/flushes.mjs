@@ -298,12 +298,14 @@ export function demoFlush(state, method, pathname, user, body) {
   if (method === 'POST' && pathname === claimPath) {
     const attempt = claimAttempt(body);
     if (current?.status !== 'queued') {
-      const replay = attempt && current?.status === 'running' &&
-        state.history.some(e => e.action === 'claim_flush' && e.flushId === current.id &&
-          e.ts === current.claimedAt && e.attempt === attempt);
+      const replay = Boolean(attempt && current?.status === 'running' &&
+        state.activeClaim?.id === current.id && state.activeClaim.claimedAt === current.claimedAt &&
+        state.activeClaim.attempt === attempt);
       return json({ok: true, flush: replay ? current : null});
     }
     Object.assign(current, {status: 'running', claimedBy: user.username, claimedAt: now});
+    if (attempt) state.activeClaim = {id: current.id, claimedAt: now, attempt};
+    else delete state.activeClaim;
     record('claim_flush', current.id, attempt);
     return json({ok: true, flush: current});
   }
@@ -314,6 +316,7 @@ export function demoFlush(state, method, pathname, user, body) {
     const flush = state.flushes.find(item => item.id === id);
     if (!flush) missing();
     if (flush.status !== 'running' || (claimedAt && flush.claimedAt !== claimedAt)) notRunning();
+    delete state.activeClaim;
     Object.assign(flush, {status, summary, finishedAt: now});
     record(completionAction(flush.status), flush.id);
     return json({ok: true, flush});
