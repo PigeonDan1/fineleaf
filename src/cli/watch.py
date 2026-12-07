@@ -33,6 +33,14 @@ MAX_MEMORY_CHARS = 16_000
 MAX_EVENT_CHARS = 256 * 1024
 MAX_RESULT_CHARS = 1024 * 1024
 SECRET_KEYS = {"SYNC_API_KEY", "FINELEAF_TOKEN", "AUTH_TOKEN_SECRET"}
+PATH_END = r"(?:[^\s\"'`<>|;,)\].]|\.(?=\S))"
+PATH_PATTERNS = (
+    rf"file://{PATH_END}+",
+    rf"\\\\{PATH_END}+\\{PATH_END}+",
+    rf"(?<![A-Za-z0-9_])[A-Za-z]:\\{PATH_END}+",
+    rf"(?<![A-Za-z0-9_])~(?:/{PATH_END}+)+/?",
+    rf"(?<![A-Za-z0-9_./:-])/(?:[A-Za-z0-9._@-]+/)+(?:[A-Za-z0-9._@-]*[A-Za-z0-9_@-])/?",
+)
 CODEX_OPTIONS = ["--json", "--skip-git-repo-check",
                  "-c", 'approval_policy="never"', "-c", 'sandbox_mode="workspace-write"',
                  "-c", "sandbox_workspace_write.network_access=true", "-"]
@@ -231,12 +239,18 @@ def now():
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-def safe_summary(value):
+def safe_summary(value, roots=()):
     value = re.sub(r"#code=[^\s]+", "#code=[redacted]", value)
     secrets = {secret for key, secret in os.environ.items() if secret and
                (key in SECRET_KEYS or key.startswith(("AUTH_PASSCODE_", "AUTH_INVITE_")))}
     for secret in sorted(secrets, key=len, reverse=True):
         value = value.replace(secret, "[redacted]")
+    normalized_roots = {candidate for root in roots if root
+                        for candidate in (str(Path(root)), Path(root).as_posix()) if len(candidate) > 1}
+    for root in sorted(normalized_roots, key=len, reverse=True):
+        value = re.sub(rf"(?<![A-Za-z0-9_./:-]){re.escape(root)}(?:[\\/]{PATH_END}+)?/?", "[redacted]", value)
+    for pattern in PATH_PATTERNS:
+        value = re.sub(pattern, "[redacted]", value)
     value = "".join(" " if unicodedata.category(char) == "Cc" else char for char in value)
     return " ".join(value.split()).encode("utf-16-le")[:2000].decode("utf-16-le", errors="ignore").strip()
 
@@ -402,7 +416,7 @@ class Watcher:
 
         timestamp = now()
         status = "failed" if result.exit_status else "completed"
-        summary = safe_summary(result.summary)
+        summary = safe_summary(result.summary, (self.config.parent, self.pull.parent, Path.home()))
         if not summary:
             summary = f"Local runner exited with status {result.exit_status}." if result.exit_status else "Local runner finished."
         pending["completion"] = {"status": status, "summary": summary}

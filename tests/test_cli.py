@@ -80,7 +80,7 @@ if os.environ.get("FAKE_FAILURE"):
     print(os.environ["SYNC_API_KEY"], file=sys.stderr)
     sys.exit(7)
 session = f"{name}-session-{index}"
-summary = "Applied accepted edits and replied to open threads."
+summary = os.environ.get("FAKE_SUMMARY", "Applied accepted edits and replied to open threads.")
 message = "FINELEAF_SUMMARY: " + summary
 if os.environ.get("FAKE_VERBOSE"):
     print("x" * (2 * 1024 * 1024))
@@ -147,6 +147,21 @@ class WatchUnitTests(unittest.TestCase):
         scope = watch.watch_directory(config, "http://fineleaf.test")
         self.assertNotEqual(watch.watch_directory(config, "http://other.test"), scope)
         self.assertNotEqual(watch.watch_directory(config.with_name("next.json"), "http://fineleaf.test"), scope)
+
+    def test_safe_summary_redacts_local_paths_while_keeping_urls(self):
+        workspace = Path("/home/example/fineleaf paper workspace")
+        summary = (
+            "Updated /home/example/private-paper/main.tex, ~/drafts/intro.tex, "
+            r"C:\Users\alice\paper\main.tex, \\fileserver\share\paper.pdf, "
+            f"file:///srv/paper/ms.pdf, and {workspace / 'sections' / 'intro.tex'}. "
+            "Keep https://example.com/docs/guide and 3/4."
+        )
+        cleaned = watch.safe_summary(summary, (workspace,))
+        self.assertEqual(
+            cleaned,
+            "Updated [redacted], [redacted], [redacted], [redacted], [redacted], and [redacted]. "
+            "Keep https://example.com/docs/guide and 3/4.",
+        )
 
 
 class DoctorTests(unittest.TestCase):
@@ -636,6 +651,25 @@ A complete first paragraph exercises publication through the combined command li
         last = self.read_api("/api/state")["lastFlush"]
         self.assertEqual(last["status"], "completed")
         self.assertIn("Applied accepted edits", last["summary"])
+
+    def test_watch_redacts_local_paths_in_completion_receipts(self):
+        self.start_watcher_workspace("codex")
+        spaced = self.root / "paper workspace"
+        spaced.mkdir()
+        config = spaced / "paper.config.json"
+        config.write_text(json.dumps({"tex": "fixture.tex"}), encoding="utf-8")
+        self.env["FAKE_SUMMARY"] = (
+            f"Updated /home/example/private-paper/main.tex and {spaced / 'sections' / 'draft.tex'}."
+        )
+        flush = self.queue_flush("Redact local paths")
+        self.run_cli("watch", "--once", "--config", config)
+        last = self.read_api("/api/state")["lastFlush"]
+        self.assertEqual((last["id"], last["status"]), (flush["id"], "completed"))
+        self.assertEqual(last["summary"], "Updated [redacted] and [redacted].")
+        memory_dir = watch.watch_directory(config.resolve(), self.url)
+        memory = (memory_dir / "watch_memory.md").read_text(encoding="utf-8")
+        self.assertNotIn("/home/example/private-paper", memory)
+        self.assertNotIn(str(self.root), memory)
 
     def test_cli_requires_an_explicit_sync_key_or_token(self):
         result = self.run_cli("pull", success=False)
