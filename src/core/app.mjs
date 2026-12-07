@@ -56,7 +56,7 @@ export function createApp({ seedPaper, seedComments = [], staticAsset = () => nu
         WHERE json_extract(payload,'$.anchorStatus')='orphaned') AS orphaned FROM review_comments WHERE archived=0`).first();
       return json({ ok: true, ...counts, online: (await presence(db)).length });
     }
-    const config = settings(env);
+    const config = await settings(env);
     if (method === 'GET' && pathname === '/api/config') {
       const paper = await db.prepare(`SELECT document->>'$.title' AS title,
         document->>'$.defaultLang' AS lang FROM review_paper WHERE id=1`).first();

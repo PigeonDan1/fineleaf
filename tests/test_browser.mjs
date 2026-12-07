@@ -833,6 +833,11 @@ try {
           target.getBoundingClientRect().top < stage.getBoundingClientRect().bottom;
       }, section);
       assert.equal(new URL(page.url()).hash, '#' + section);
+      await page.locator('#status-filter button[data-status="accepted"]').click();
+      await countIs(page, `.comment-card[data-comment-id="${noteId}"]`, 0);
+      await page.evaluate(id => { location.hash = 'thread-' + id; }, noteId);
+      await visible(page, '#status-filter button[data-status="all"].active');
+      await visible(page, `.comment-card[data-comment-id="${noteId}"].is-active`);
       await page.goto(origin + '/?lang=en#thread-' + noteId);
       await visible(page, `.comment-card[data-comment-id="${noteId}"].is-active`);
       await page.waitForFunction(id => {

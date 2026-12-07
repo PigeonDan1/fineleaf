@@ -34,7 +34,7 @@ export async function requireUserSchema(db) {
   if (invalid) unsupportedSchema();
 }
 
-export function settings(env) {
+export async function settings(env) {
   const authMode = env.AUTH_MODE || 'passcode';
   if (!['none', 'passcode', 'accounts'].includes(authMode)) {
     fail('ERR_AUTH_CONFIG', 'Invalid authentication mode', 503);
@@ -44,10 +44,13 @@ export function settings(env) {
   const codeRoles = authMode === 'passcode' ? roles : shareRoles;
   const codes = new Map(prefix ? codeRoles.map(role => [role, env[prefix + role.toUpperCase()]])
     .filter(([, code]) => text(code)) : []);
-  if (new Set(codes.values()).size !== codes.size || (authMode === 'passcode' && !codes.size)) {
+  const duplicate = new Set(codes.values()).size !== codes.size;
+  const passcodeVersions = authMode === 'passcode'
+    ? await syncPasscodeVersions(env, duplicate ? new Map() : codes) : null;
+  if (duplicate || (authMode === 'passcode' && !codes.size)) {
     fail('ERR_AUTH_CONFIG', 'Configure distinct codes for each enabled role', 503);
   }
-  return { authMode, allowSignup, codes,
+  return { authMode, allowSignup, codes, passcodeVersions,
     defaultUser: text(env.AUTH_DEFAULT_USER).slice(0, 40) || 'Author' };
 }
 
@@ -111,7 +114,8 @@ async function signingKey(env) {
   return crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
 }
 
-async function passcodeVersion(env, key, codes, role) {
+async function syncPasscodeVersions(env, codes) {
+  const key = await signingKey(env);
   const entries = await Promise.all(roles.map(async name => {
     const code = codes.get(name);
     const hash = code ? bearer64(new Uint8Array(
@@ -132,7 +136,7 @@ async function passcodeVersion(env, key, codes, role) {
         next[name] = { hash, gen: crypto.randomUUID() };
       }
     }
-    if (!changed) return next[role].hash ? next[role].gen : null;
+    if (!changed) return new Map(entries.map(([name, hash]) => [name, hash ? next[name].gen : null]));
     const serialized = JSON.stringify(next);
     if (row) {
       await env.DB.prepare("UPDATE review_config SET value=? WHERE name='passcode_versions' AND value=?")
@@ -142,16 +146,24 @@ async function passcodeVersion(env, key, codes, role) {
         .bind(serialized).run();
     }
   }
-  const finalState = JSON.parse((await select.first()).value);
-  return entries.find(([name]) => name === role)?.[1] && finalState[role]?.gen ? finalState[role].gen : null;
+  const row = await select.first();
+  const finalState = row ? JSON.parse(row.value) : {};
+  return new Map(entries.map(([name, hash]) => [
+    name,
+    hash && finalState[name]?.hash === hash && finalState[name]?.gen ? finalState[name].gen : null,
+  ]));
 }
 
-async function tokenResult(env, { authMode, codes }, user) {
+async function tokenResult(env, { authMode, passcodeVersions }, user) {
   const key = await signingKey(env);
   const payload = { u: user.username, role: user.role, mode: authMode, aid: user.actorId,
     exp: Math.floor(Date.now() / 1000) + ttl };
   if (authMode === 'accounts') Object.assign(payload, { tv: user.token_version, ep: user.epoch });
-  if (authMode === 'passcode') payload.pv = await passcodeVersion(env, key, codes, user.role);
+  if (authMode === 'passcode') {
+    const pv = passcodeVersions?.get(user.role);
+    if (!pv) fail('ERR_REVISION_CONFLICT', 'Try signing in again', 409);
+    payload.pv = pv;
+  }
   const encoded = bearer64(encoder.encode(JSON.stringify(payload)));
   const signature = await crypto.subtle.sign('HMAC', key, encoder.encode(encoded));
   return {
@@ -161,7 +173,7 @@ async function tokenResult(env, { authMode, codes }, user) {
   };
 }
 
-export async function authenticate(request, env, { authMode, codes }) {
+export async function authenticate(request, env, { authMode, passcodeVersions }) {
   const key = request.headers.get('X-Sync-Key'), actor = text(request.headers.get('X-Sync-Actor')).slice(0, 40);
   if (env.SYNC_API_KEY && await constantEqual(key, env.SYNC_API_KEY)) {
     const username = actor || 'Fineleaf Sync';
@@ -188,7 +200,7 @@ export async function authenticate(request, env, { authMode, codes }) {
       row.epoch === payload.ep ? accountActor(row) : null;
   }
   if (authMode === 'passcode') {
-    const expected = await passcodeVersion(env, signing, codes, payload.role);
+    const expected = passcodeVersions?.get(payload.role);
     if (!expected || !await constantEqual(payload.pv, expected)) return null;
   }
   return { username: payload.u, role: payload.role, actorId: payload.aid };

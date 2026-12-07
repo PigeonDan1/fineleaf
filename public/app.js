@@ -404,10 +404,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     const threadId = id.startsWith('thread-') ? id.slice('thread-'.length) : id;
     const thread = comments.find(comment => comment.id === id || comment.id === threadId);
     if (!thread) return;
-    if (!cardFor(thread.id)) {
-      filterStatus = 'all';
-      renderCommentsList();
-    }
+    if (!cardFor(thread.id)) setStatusFilter('all');
     focusComment(thread.id, true);
   }
 

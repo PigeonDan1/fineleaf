@@ -214,8 +214,22 @@ test('Rotating, removing, or restoring a passcode permanently revokes prior sess
   const restored = await signIn(env.AUTH_PASSCODE_REVIEWER);
   assert.notEqual(decodeToken(restored.token).pv, decodeToken(reader.token).pv);
   await expect(await call('/api/state', { token: restored.token }));
-  await expect(await call('/api/state', { token: author.token }));
+  env.AUTH_PASSCODE_AUTHOR = 'rotated-author';
+  await expect(await call('/api/config'));
+  env.AUTH_PASSCODE_AUTHOR = passcodes.AUTH_PASSCODE_AUTHOR;
+  await expect(await call('/api/state', { token: author.token }), 401, 'ERR_UNAUTHORIZED');
+  const refreshedAuthor = await signIn(env.AUTH_PASSCODE_AUTHOR);
+  await expect(await call('/api/state', { token: refreshedAuthor.token }));
   await expect(await call('/api/state', { token: owner.token }));
+
+  delete env.AUTH_PASSCODE_REVIEWER;
+  delete env.AUTH_PASSCODE_AUTHOR;
+  delete env.AUTH_PASSCODE_OWNER;
+  await expect(await call('/api/config'), 503, 'ERR_AUTH_CONFIG');
+  env.AUTH_PASSCODE_OWNER = passcodes.AUTH_PASSCODE_OWNER;
+  await expect(await call('/api/state', { token: owner.token }), 401, 'ERR_UNAUTHORIZED');
+  const refreshedOwner = await signIn(env.AUTH_PASSCODE_OWNER);
+  await expect(await call('/api/state', { token: refreshedOwner.token }));
 });
 
 test('Accounts validate signup, resolve invite roles and assign just one owner during concurrent signups', async t => {
