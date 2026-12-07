@@ -186,6 +186,9 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     closeEditor();
     historyDrawer.hidden = true;
     shareDialog.close();
+    resetFlushDialog();
+    flushRequest = null;
+    activeFlush = lastFlush = null;
     selectionBtn.hidden = true;
     syncGeneration++;
     clearTimeout(pollTimer);
@@ -296,6 +299,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     $('btn-share-links').hidden = !canManageWorkspace(auth.currentRole);
     $('btn-edit-name').hidden = config.authMode !== 'none';
     $('btn-logout').hidden = config.authMode === 'none';
+    renderFlush();
   }
 
   const shareDialog = $('share-links-dialog');
@@ -342,6 +346,112 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
       button.disabled = false;
     }
   });
+
+  const flushDialog = $('flush-dialog');
+  const flushButton = $('btn-flush');
+  let activeFlush = null, lastFlush = null, flushRequest = null, flushEpoch = 0;
+  let flushCounts = { accepted: 0, open: 0 };
+
+  function showFlushError(code = '') {
+    const error = $('flush-error');
+    error.hidden = !code;
+    if (code) bindTranslation(error, '', code);
+    else {
+      delete error.dataset.i18n;
+      error.textContent = '';
+    }
+  }
+
+  function resetFlushDialog() {
+    flushDialog.close();
+    $('flush-note').value = '';
+    $('flush-result').textContent = '';
+    showFlushError();
+  }
+
+  function renderFlush() {
+    const owner = canManageWorkspace(auth?.currentRole);
+    const status = activeFlush?.status;
+    const statusKey = status === 'queued' ? 'flushQueued' : 'flushRunning';
+    flushButton.hidden = !owner;
+    flushButton.dataset.status = status || '';
+    bindTranslation($('flush-label'), '', status ? statusKey : 'flush');
+    const badge = $('flush-badge');
+    badge.hidden = !!status;
+    badge.textContent = String(flushCounts.accepted + flushCounts.open);
+
+    const pill = $('flush-status');
+    pill.hidden = owner || !status;
+    pill.dataset.status = status || '';
+    if (status) bindTranslation(pill, '', statusKey);
+    if (!owner) resetFlushDialog();
+    if (!flushDialog.open) return;
+
+    const snapshot = activeFlush?.payload;
+    const counts = snapshot ? { accepted: snapshot.acceptedThreadIds.length, open: snapshot.openThreadIds.length } : flushCounts;
+    bindTranslation($('flush-counts'), '', 'flushCounts', counts);
+    const dialogStatus = $('flush-dialog-status');
+    dialogStatus.hidden = !status && !lastFlush;
+    dialogStatus.dataset.status = status || '';
+    if (status || lastFlush) {
+      bindTranslation(dialogStatus, '', status ? statusKey : lastFlush.status === 'failed' ? 'flushFailed' : 'flushCompleted');
+    }
+    $('flush-result').textContent = status ? activeFlush.note : lastFlush?.summary || '';
+    $('flush-result').hidden = !$('flush-result').textContent;
+    $('flush-note-field').hidden = !!status;
+    $('flush-submit').hidden = !!status;
+    $('flush-cancel').hidden = status !== 'queued';
+    for (const id of ['flush-submit', 'flush-cancel', 'flush-note']) $(id).disabled = !!flushRequest;
+  }
+
+  function syncFlushState(state) {
+    activeFlush = state.activeFlush;
+    lastFlush = state.lastFlush;
+    renderFlush();
+  }
+
+  flushButton.addEventListener('click', () => {
+    if (!canManageWorkspace(auth?.currentRole)) return;
+    $('flush-note').value = '';
+    showFlushError();
+    flushDialog.showModal();
+    renderFlush();
+  });
+  $('flush-close').addEventListener('click', () => flushDialog.close());
+  $('flush-form').addEventListener('submit', event => {
+    event.preventDefault();
+    if (!activeFlush) changeFlush();
+  });
+  $('flush-cancel').addEventListener('click', () => {
+    if (activeFlush?.status === 'queued') changeFlush(activeFlush.id);
+  });
+
+  async function changeFlush(id) {
+    if (flushRequest || !canManageWorkspace(auth?.currentRole)) return;
+    const session = auth;
+    flushRequest = session;
+    showFlushError();
+    const note = $('flush-note').value.replace(/\n/g, ' ');
+    renderFlush();
+    try {
+      const result = id ? await api('./api/flushes/' + encodeURIComponent(id), {method:'DELETE'}) :
+        await api('./api/flushes', {method:'POST', body:JSON.stringify({note})});
+      if (auth !== session) return;
+      flushEpoch++;
+      activeFlush = id ? null : result.flush;
+      flushDialog.close();
+    } catch (error) {
+      if (auth !== session) return;
+      const code = error.code || 'ERR_INTERNAL';
+      if (flushDialog.open) showFlushError(code);
+      else toast(code);
+    } finally {
+      if (flushRequest === session) {
+        flushRequest = null;
+        renderFlush();
+      }
+    }
+  }
 
   const nameDialog = $('name-dialog');
   $('btn-edit-name').addEventListener('click', () => {
@@ -415,6 +525,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     paperHash = paper.hash;
     stateVersion = state.version;
     comments = normalizeComments(state.comments);
+    syncFlushState(state);
     activeCommentId = null;
     replyingCommentId = null;
     replyDrafts.clear();
@@ -473,6 +584,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
       if (document.visibilityState !== 'visible' || pendingThreads.size) return;
       viewer.refresh();
       const epoch = mutationEpoch;
+      const flushRevision = flushEpoch;
       const state = await api('./api/state');
       if (generation !== syncGeneration || epoch !== mutationEpoch) return;
       if (syncIdentity(state)) {
@@ -481,6 +593,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
         updatePendingButtons();
       }
       renderPresence(state.onlineUsers);
+      if (!flushRequest && flushRevision === flushEpoch) syncFlushState(state);
       if ((state.paperHash || 'seed') !== paperHash) {
         const paper = await api('./api/paper');
         if (generation !== syncGeneration || epoch !== mutationEpoch) return;
@@ -1019,6 +1132,8 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     $('cnt-accepted').textContent = accCnt;
     $('cnt-dismissed').textContent = disCnt;
     $('mobile-fab-count').textContent = comments.length;
+    flushCounts = { accepted: accCnt, open: openCnt };
+    renderFlush();
 
     if (!tocNav.childElementCount) buildTOC();
     const abstract = paperData.blocks.find(b => b.type === 'abstract');

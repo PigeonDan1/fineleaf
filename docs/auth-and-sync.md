@@ -2,7 +2,7 @@
 
 Set `AUTH_MODE` in `.env` for Node or Docker, or in your Worker configuration.
 
-If Fineleaf reports `ERR_SCHEMA_UNSUPPORTED`, initialize a fresh SQLite or D1 database with the current schema. For a pre-RBAC deployment, use the new database for setup and import a snapshot that already uses the current three-role format.
+If Fineleaf reports `ERR_SCHEMA_UNSUPPORTED`, initialize a fresh SQLite or D1 database with the current schema. To restore data into it, use a snapshot exported by the current version.
 
 ## Workspace roles
 
@@ -10,7 +10,7 @@ If Fineleaf reports `ERR_SCHEMA_UNSUPPORTED`, initialize a fresh SQLite or D1 da
 | --- | --- |
 | Reviewer | Read the paper, PDF, and history. Start threads, reply with suggestions, and edit or delete their own messages. |
 | Author | Do everything a reviewer can do. Accept suggestions, undo acceptance, dismiss threads, and restore them. |
-| Owner | Do everything an author can do. Moderate any human message, post AI-attributed replies, copy share links, manage accounts, sync drafts, and import or export the database. |
+| Owner | Do everything an author can do. Moderate any human message, post AI-attributed replies, copy share links, manage accounts, queue or cancel a Flush request, sync drafts, and import or export the database. |
 
 Fineleaf checks ownership against the actor ID recorded on each message. Display names can be shared and do not grant editing rights. Changing or removing an accepted proposal clears its acceptance so the new text can be reviewed.
 
@@ -60,9 +60,17 @@ Fineleaf puts the code in the `#code=` fragment so the browser does not send it 
 
 Set a dedicated, random `SYNC_API_KEY` on the server and in the CLI environment. The CLI sends it as `X-Sync-Key` and labels audit entries with `X-Sync-Actor`. Set `FINELEAF_AGENT_NAME` to choose the audit name. The CLI can also use a signed user token supplied as `FINELEAF_TOKEN`, subject to that role's permissions.
 
+## Flush API
+
+A signed-in owner can queue a request with `POST /api/flushes` and cancel a queued request with `DELETE /api/flushes/:id`. A watcher using an owner token or the sync key can claim a request with `POST /api/sync/flushes/claim` and report its outcome with `POST /api/sync/flushes/:id/complete`. Completion accepts a `status` of `completed` or `failed` and an optional `summary`. The watcher sends the `claimedAt` value it received when claiming the request so completion applies to that claim.
+
+The watcher saves a unique attempt ID before it claims a request. If the response is lost, it can reuse that ID after a restart and retrieve the original claim.
+
+Authenticated collaborators can see current and recent request statuses through `GET /api/state` and `GET /api/flushes`. The owner and sync credentials can also read the instruction, captured thread IDs, and summary. Queueing, canceling, claiming, and finishing requests create audit entries.
+
 ## Local and cloud backups
 
-Fineleaf stores everything (paper JSON, active & archived threads, replies, audit log, compiled PDF binary & block coordinate map, user accounts) in SQLite (local/Docker) or D1 (Cloudflare/ChatGPT Sites).
+Fineleaf stores the paper, threads, replies, audit log, Flush requests, compiled PDF and block map, and user accounts in SQLite or D1. Restoring a snapshot preserves queued requests. The restore marks a running request as failed because its watcher ran against the source database.
 
 ### Export a Full Portable Snapshot
 ```bash
@@ -79,4 +87,4 @@ python3 src/cli/fineleaf.py db-import backup-2026-12-06.json
 ```
 
 > [!IMPORTANT]
-> Snapshots exported in `accounts` mode contain salted password hashes and PDF blobs. Store backup files outside Git (never commit them) and keep permissions restrictive (`chmod 600`).
+> Snapshots contain private review material and can include salted password hashes. Store backup files outside Git and restrict access to their owner (`chmod 600`).

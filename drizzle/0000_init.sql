@@ -31,3 +31,17 @@ CREATE TABLE IF NOT EXISTS review_users (
 CREATE UNIQUE INDEX IF NOT EXISTS review_users_email_ci ON review_users(email COLLATE NOCASE);
 CREATE UNIQUE INDEX IF NOT EXISTS review_users_username_ci ON review_users(username COLLATE NOCASE);
 CREATE UNIQUE INDEX IF NOT EXISTS review_users_single_owner ON review_users(role) WHERE role = 'owner';
+CREATE TABLE IF NOT EXISTS review_flushes (
+  id TEXT PRIMARY KEY,
+  status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'completed', 'failed')),
+  requested_by TEXT NOT NULL,
+  requested_at TEXT NOT NULL,
+  claimed_by TEXT,
+  claimed_at TEXT,
+  finished_at TEXT,
+  note TEXT NOT NULL DEFAULT '',
+  summary TEXT NOT NULL DEFAULT '',
+  base_version INTEGER NOT NULL,
+  payload TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS review_flushes_active ON review_flushes((1)) WHERE status IN ('queued', 'running');

@@ -57,6 +57,24 @@ python3 src/cli/fineleaf.py reply c-105 \
 
 Unchanged blocks retain exact offsets; moved blocks re-locate via surrounding context (`prefix`/`suffix`); genuinely rewritten open targets are surfaced cleanly as **Source changed** (`orphaned`) so nothing silently misaligns.
 
+### Owner-triggered sync
+
+Start a watcher in the local paper workspace. Configure the paper, local compiler, and [sync credentials](auth-and-sync.md#sync-authentication) before starting it.
+
+```bash
+python3 src/cli/fineleaf.py watch
+```
+
+In the web workspace, choose **Flush**. The dialog shows how many accepted edits and open threads the request will include. You can also write an instruction to send with the request or queue an instruction on its own. The toolbar shows when the request is queued or running. The owner can cancel a queued request and see the last result in the dialog.
+
+The watcher claims one request at a time. Before each run it writes the current review state to `data/live_pull.json` and passes the runner the thread IDs captured when the owner clicked **Flush**. The runner checks that the threads are still eligible, applies accepted edits locally, compiles the paper, publishes the updates, and replies to relevant open threads.
+
+The watcher defaults to Codex. Use `--runner claude` for Claude or give a local executable to `--runner custom --cmd 'review-agent {prompt_file} {pull_file}'`. A custom command can also use `{flush_id}`, `{session_id}`, and `{memory_file}`. Fineleaf substitutes the placeholders in separate arguments after splitting the command. The executable can return a JSON object with `session_id` and `summary` on standard output. If a custom runner finds that its session has expired before starting work, it can return `{"error":"session_expired"}` and exit with a nonzero status to request one fresh run.
+
+By default, Codex and Claude resume the last session. Use `--fresh` to start a new session on each flush or `--max-turns N` to rotate after N turns. New sessions receive recent history from `watch_memory.md`. Fineleaf stores that history, `watch_state.json`, and the pending claim under `data/watch/` for each paper configuration and server. If resuming reports an unavailable session before starting work, the watcher refreshes the review state and retries once in a new session.
+
+Set `--interval 5` to poll every five seconds, `--once` to check the queue once, `--pull-out PATH` to change the pulled-state file, or `--config PATH` to choose the paper configuration. Run one watcher per paper directory. Agent runs have no deadline. On Ctrl+C or SIGTERM, a running agent can finish and report its result before the watcher exits. If the watcher is killed while the runner is active, the runner holds the directory lock until it exits. Afterward, restarting the watcher marks that flush as failed so the owner can inspect any edits or replies it already made. A restart can also recover a lost claim response or retry a saved completion.
+
 ---
 
 ## Choosing a manuscript parser

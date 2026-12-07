@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { openDatabase } from '../src/adapters/sqlite.mjs';
 import { createApp } from '../src/core/app.mjs';
+import { demoFlush } from '../src/core/flushes.mjs';
 import { paperBlocks, plain } from '../src/core/paper.mjs';
 import { describe } from '../src/core/anchors.mjs';
 import { formatShareFragment, parseShareFragment } from '../src/core/roles.mjs';
@@ -118,6 +119,36 @@ test('The schema guard rejects missing or incorrect owner indexes and out-of-ran
   db.prepare('PRAGMA ignore_check_constraints = ON').run();
   db.prepare("INSERT INTO review_users VALUES ('bad',NULL,'Bad Role','fixture','invalid',1,'now')").run();
   await expect(await call('/api/config'), 503, 'ERR_SCHEMA_UNSUPPORTED');
+});
+
+test('The current schema requires the flush table, exact active index and valid statuses', async t => {
+  const cases = {
+    'pre-flush schema': db => db.prepare('DROP TABLE review_flushes').run(),
+    'missing active index': db => db.prepare('DROP INDEX review_flushes_active').run(),
+    'non-unique active index': db => {
+      db.prepare('DROP INDEX review_flushes_active').run();
+      db.prepare("CREATE INDEX review_flushes_active ON review_flushes((1)) WHERE status IN ('queued', 'running')").run();
+    },
+    'missing payload column': db => db.prepare('ALTER TABLE review_flushes DROP COLUMN payload').run(),
+    'different status constraint': db => {
+      const {sql} = db.prepare("SELECT sql FROM sqlite_master WHERE name='review_flushes'").first();
+      db.prepare('DROP TABLE review_flushes').run();
+      db.prepare(sql.replace("'running'", "'run ning'")).run();
+      db.prepare("CREATE UNIQUE INDEX review_flushes_active ON review_flushes((1)) WHERE status IN ('queued', 'running')").run();
+    },
+    'invalid status row': db => {
+      db.prepare('PRAGMA ignore_check_constraints=ON').run();
+      db.prepare("INSERT INTO review_flushes VALUES ('bad','invalid','Owner','now',NULL,NULL,NULL,'','',0,'{}')").run();
+    },
+  };
+  for (const [name, change] of Object.entries(cases)) {
+    await t.test(name, async child => {
+      const { call, sync, db } = fixture(child, 'none');
+      change(db);
+      await expect(await call('/api/health'), 503, 'ERR_SCHEMA_UNSUPPORTED');
+      await expect(await sync('/api/sync/flushes/claim', { body: {} }), 503, 'ERR_SCHEMA_UNSUPPORTED');
+    });
+  }
 });
 
 test('None mode signs an owner token and preserves the actor ID when changing the display name', async t => {
@@ -528,6 +559,190 @@ test('Syncing an AI root invalidates a revised root proposal and preserves an ac
     acceptance(acceptedReply));
 });
 
+test('Flush creation snapshots actionable threads and only a human owner can queue or cancel', async t => {
+  const { call, sync, db } = fixture(t, 'passcode', passcodes);
+  const endpoint = '/api/flushes', claim = '/api/sync/flushes/claim';
+  const token = async (username, passcode) => (await loginAs(call, { username, passcode })).token;
+  const [owner, author, reviewer] = await Promise.all([
+    token('Owner', passcodes.AUTH_PASSCODE_OWNER), token('Author', passcodes.AUTH_PASSCODE_AUTHOR),
+    token('Reviewer', passcodes.AUTH_PASSCODE_REVIEWER),
+  ]);
+  const ownerCall = (path, options) => call(path, { token: owner, ...options });
+  await expect(await call(endpoint), 401, 'ERR_UNAUTHORIZED');
+  await expect(await ownerCall(endpoint, { body: {} }), 400, 'ERR_NOTHING_TO_FLUSH');
+  for (const note of [42, null, 'Bad\nnote', 'x'.repeat(2001)]) {
+    await expect(await ownerCall(endpoint, { body: { note } }), 400, 'ERR_FLUSH_NOTE');
+  }
+  await expect(await sync(endpoint, { body: { note: 'Forbidden' } }), 403, 'ERR_FORBIDDEN');
+  await expect(await sync(endpoint + '/missing', { method: 'DELETE' }), 403, 'ERR_FORBIDDEN');
+  await expect(await ownerCall(endpoint + '/missing', { method: 'DELETE' }), 404, 'ERR_FLUSH_NOT_FOUND');
+
+  await expect(await sync('/api/sync/comments', { body: { comments: [
+    { id: 'accept-me', ...anchored('Alpha sentence', { suggestion: 'Accepted replacement' }) },
+    { id: 'open-one', ...anchored('Beta sentence') },
+    { id: 'ignore-me', ...anchored('Gamma survives') },
+    { id: 'archived', blockId: 'p-2', comment: 'Already applied' },
+  ] } }));
+  await expect(await call('/api/comments/accept-me', patch({ status: 'accepted' }, author)));
+  await expect(await call('/api/comments/ignore-me', patch({ status: 'dismissed' }, author)));
+  db.prepare("UPDATE review_comments SET archived=1 WHERE id='archived'").run();
+  const { version } = await expect(await ownerCall('/api/state'));
+  const { flush } = await expect(await ownerCall(endpoint, { body: { note: '  Owner instruction  ' } }), 201);
+  assert.equal(flush.status, 'queued');
+  assert.equal(flush.requestedBy, 'Owner');
+  assert.equal(flush.note, 'Owner instruction');
+  assert.equal(flush.baseVersion, version);
+  assert.deepEqual(flush.payload, { acceptedThreadIds: ['accept-me'], openThreadIds: ['open-one'] });
+  assert.equal(flush.claimedAt, null);
+  const cancel = endpoint + '/' + flush.id;
+  const finish = '/api/sync/flushes/' + flush.id + '/complete';
+  for (const user of [author, reviewer]) {
+    await expect(await call(endpoint, { token: user, body: { note: 'Forbidden' } }), 403, 'ERR_FORBIDDEN');
+    await expect(await call(cancel, { token: user, method: 'DELETE' }), 403, 'ERR_FORBIDDEN');
+    await expect(await call(claim, { token: user, body: {} }), 403, 'ERR_FORBIDDEN');
+    await expect(await call(finish, { token: user, body: { status: 'completed' } }), 403, 'ERR_FORBIDDEN');
+    const { activeFlush, lastFlush } = await expect(await call('/api/state', { token: user }));
+    assert.equal(lastFlush, null);
+    assert.equal(activeFlush.id, flush.id);
+    assert.equal(activeFlush.status, 'queued');
+    assert.equal('note' in activeFlush || 'payload' in activeFlush || 'summary' in activeFlush, false);
+    assert.deepEqual((await expect(await call(endpoint, { token: user }))).flushes, [activeFlush]);
+  }
+  await expect(await ownerCall(finish, { body: { status: 'completed' } }), 409, 'ERR_FLUSH_NOT_RUNNING');
+  await expect(await ownerCall(cancel, { method: 'DELETE' }));
+  await expect(await ownerCall(cancel, { method: 'DELETE' }), 404, 'ERR_FLUSH_NOT_FOUND');
+  assert.deepEqual(await expect(await sync(claim, { body: {} })), { ok: true, flush: null });
+  const { entries } = await expect(await sync('/api/history'));
+  assert.deepEqual(entries.filter(entry => entry.flushId === flush.id).map(entry => entry.action),
+    ['cancel_flush', 'create_flush']);
+});
+
+test('Concurrent queue and claim requests produce one winner and audit each valid transition once', async t => {
+  const { call, sync } = fixture(t, 'none');
+  const token = await guest(call);
+  const enqueue = () => call('/api/flushes', { token, body: { note: 'Please publish the paper' } });
+  const claim = '/api/sync/flushes/claim';
+  const queued = await Promise.all(Array.from({ length: 12 }, enqueue));
+  assert.equal(queued.filter(response => response.status === 201).length, 1);
+  for (const response of queued.filter(response => response.status !== 201)) {
+    await expect(response, 409, 'ERR_FLUSH_ACTIVE');
+  }
+  const { flush } = await expect(queued.find(response => response.status === 201), 201);
+  const claims = await Promise.all(Array.from({ length: 12 }, async (_, i) =>
+    (await expect(await (i % 2 ? sync(claim, { body: {} }) : call(claim, { body: {}, token })))).flush));
+  const [running] = claims.filter(Boolean);
+  assert.equal(claims.filter(Boolean).length, 1);
+  assert.equal(running.id, flush.id);
+  assert.equal(running.status, 'running');
+  assert.ok(['Fixture Agent', 'Local Author'].includes(running.claimedBy));
+  await expect(await enqueue(), 409, 'ERR_FLUSH_ACTIVE');
+  await expect(await call('/api/flushes/' + flush.id, { method: 'DELETE', token }), 409, 'ERR_FLUSH_NOT_QUEUED');
+  const finish = '/api/sync/flushes/' + flush.id + '/complete';
+  await expect(await sync(finish, { body: { status: 'queued' } }), 400, 'ERR_FLUSH_STATUS');
+  await expect(await sync(finish, { body: { status: 'completed', summary: 'a'.repeat(1001) } }), 400, 'ERR_FLUSH_SUMMARY');
+  await expect(await sync(finish, { body: { status: 'completed', claimedAt: '2020-01-01T00:00:00.000Z' } }),
+    409, 'ERR_FLUSH_NOT_RUNNING');
+  const completions = await Promise.all([sync(finish, { body: { status: 'completed', summary: ' Published ',
+    claimedAt: running.claimedAt } }), sync(finish, { body: { status: 'completed', summary: ' Published ' } })]);
+  assert.equal(completions.filter(response => response.status === 200).length, 1);
+  const completed = (await expect(completions.find(response => response.status === 200))).flush;
+  await expect(completions.find(response => response.status !== 200), 409, 'ERR_FLUSH_NOT_RUNNING');
+  assert.equal(completed.summary, 'Published');
+  assert.ok(completed.finishedAt);
+  const state = await expect(await sync('/api/state'));
+  assert.equal(state.activeFlush, null);
+  assert.deepEqual(state.lastFlush, completed);
+  await expect(await call('/api/flushes/' + flush.id, { method: 'DELETE', token }), 409, 'ERR_FLUSH_NOT_QUEUED');
+  await expect(await sync('/api/sync/flushes/missing/complete', { body: { status: 'failed' } }), 404, 'ERR_FLUSH_NOT_FOUND');
+
+  const next = (await expect(await enqueue(), 201)).flush;
+  await expect(await call(claim, { body: {}, token }));
+  const failed = (await expect(await call('/api/sync/flushes/' + next.id + '/complete', {
+    body: { status: 'failed', summary: 'The compiler reported an error' }, token,
+  }))).flush;
+  assert.equal(failed.status, 'failed');
+  assert.deepEqual((await expect(await sync('/api/flushes'))).flushes, [failed, completed]);
+  const { entries } = await expect(await sync('/api/history'));
+  assert.deepEqual(entries.map(entry => entry.action),
+    ['fail_flush', 'claim_flush', 'create_flush', 'complete_flush', 'claim_flush', 'create_flush']);
+});
+
+test('Retrying a lost claim response returns the same running flush without another audit entry', async t => {
+  const { call, sync } = fixture(t, 'none');
+  const token = await guest(call);
+  const { flush } = await expect(await call('/api/flushes', { token, body: { note: 'Publish' } }), 201);
+  const claim = '/api/sync/flushes/claim';
+  const attempt = crypto.randomUUID();
+  const first = await expect(await sync(claim, { body: { attempt } }));
+  assert.equal(first.flush.id, flush.id);
+  assert.deepEqual(await expect(await sync(claim, { body: { attempt } })), first);
+  assert.deepEqual(await expect(await sync(claim, { headers: { 'X-Sync-Actor': 'Renamed Agent' }, body: { attempt } })), first);
+  assert.deepEqual(await expect(await call(claim, { token, body: { attempt } })), first);
+  assert.equal((await expect(await sync(claim, { body: { attempt: crypto.randomUUID() } }))).flush, null);
+  assert.equal((await expect(await sync('/api/history'))).entries.filter(e => e.action === 'claim_flush').length, 1);
+
+  const demoState = { version: 0, comments: [], history: [], flushes: [] };
+  const owner = { username: 'Original Owner', role: 'owner', actorId: 'demo' };
+  await expect(demoFlush(demoState, 'POST', '/api/flushes', owner, { note: 'Demo publish' }), 201);
+  const demoAttempt = crypto.randomUUID();
+  const demoFirst = await expect(demoFlush(demoState, 'POST', claim, owner, { attempt: demoAttempt }));
+  assert.equal(demoFirst.flush.status, 'running');
+  demoState.history = Array.from({ length: 200 }, (_, i) => ({ action: 'create_comment', index: i }));
+  assert.deepEqual(await expect(demoFlush(demoState, 'POST', claim, { ...owner, username: 'Renamed Owner' },
+    { attempt: demoAttempt })), demoFirst);
+  assert.equal((await expect(demoFlush(demoState, 'POST', claim, owner,
+    { attempt: crypto.randomUUID() }))).flush, null);
+  assert.equal(demoState.history.filter(e => e.action === 'claim_flush').length, 0);
+  await expect(demoFlush(demoState, 'POST', '/api/sync/flushes/' + demoFirst.flush.id + '/complete',
+    owner, { status: 'completed', claimedAt: demoFirst.flush.claimedAt }));
+  assert.equal((await expect(demoFlush(demoState, 'POST', claim, owner, { attempt: demoAttempt }))).flush, null);
+});
+
+test('Flush snapshots round-trip queued and terminal work and release imported running claims', async t => {
+  const source = fixture(t, 'none'), dest = fixture(t, 'none');
+  const token = await guest(source.call);
+  const queue = () => source.call('/api/flushes', { token, body: { note: 'Keep this request' } }).then(r => expect(r, 201));
+  const claim = () => source.sync('/api/sync/flushes/claim', { body: {} }).then(r => expect(r));
+  const exportFrom = workspace => workspace.sync('/api/db/export').then(r => expect(r));
+  const restore = (snapshot, status, code) => dest.sync('/api/db/import', { body: snapshot }).then(r => expect(r, status, code));
+  const first = (await queue()).flush;
+  await claim();
+  await expect(await source.sync('/api/sync/flushes/' + first.id + '/complete', { body: { status: 'completed' } }));
+  const second = (await queue()).flush;
+  const queued = await exportFrom(source);
+  await restore(queued);
+  assert.deepEqual(await exportFrom(dest), queued);
+
+  const invalidFlushes = [
+    undefined, [{ ...queued.flushes[1], status: 'other' }],
+    [{ ...queued.flushes[1], payload: { acceptedThreadIds: ['same'], openThreadIds: ['same'] } }],
+    [{ ...queued.flushes[1], payload: { ...second.payload, unexpected: true } }],
+    [{ ...queued.flushes[1], base_version: queued.revision + 1 }],
+    [{ ...queued.flushes[1], requested_at: 'yesterday' }],
+    [{ ...queued.flushes[1], claimed_at: second.requestedAt }],
+    [{ ...queued.flushes[1], note: ' ' }],
+    [{ ...queued.flushes[1], claimed_by: 'Stray claim' }],
+    [{ ...queued.flushes[1], extra: true }],
+    [queued.flushes[1], { ...queued.flushes[1], id: 'second-active' }],
+  ];
+  for (const flushes of invalidFlushes) {
+    await restore({ ...queued, flushes }, 400, 'ERR_SNAPSHOT');
+    assert.deepEqual(await exportFrom(dest), queued);
+  }
+
+  await claim();
+  const running = await exportFrom(source);
+  await restore(running);
+  const restored = await exportFrom(dest);
+  assert.deepEqual(restored.flushes[0], running.flushes[0]);
+  assert.equal(restored.flushes[1].id, second.id);
+  assert.equal(restored.flushes[1].status, 'failed');
+  assert.ok(restored.flushes[1].finished_at);
+  assert.equal((await expect(await dest.sync('/api/state'))).activeFlush, null);
+  const destToken = await guest(dest.call);
+  await expect(await dest.call('/api/flushes', { token: destToken, body: { note: 'Ready for new work' } }), 201);
+});
+
 test('Partial PDFs and snapshots round-trip with hashes, regions, comments, accounts and audit', async t => {
   const { sync } = fixture(t, 'none');
   const dest = fixture(t, 'none', {}, { seedPaper: null });
@@ -556,7 +771,7 @@ test('Partial PDFs and snapshots round-trip with hashes, regions, comments, acco
   assert.equal((await expect(await sync('/api/pdf/map'))).hash, published.hash);
 
   const snapshot = await expect(await sync('/api/db/export'));
-  assert.equal(snapshot.schemaVersion, 1);
+  assert.equal(snapshot.schemaVersion, 2);
   assert.equal(snapshot.users.length, 1);
   assert.equal(snapshot.replies.length, 1);
   assert.equal(snapshot.audit.at(-1).entry.action, 'sync_pdf');
@@ -610,4 +825,11 @@ test('Built Worker serves bundled assets and runs the same core against a D1-com
     assert.equal(await module.text(), await readFile(new URL('../src/' + path, import.meta.url), 'utf8'));
   }
   assert.equal((await expect(await worker.fetch(new Request('https://worker.test/api/config'), env))).authMode, 'none');
+  const { token } = await expect(await worker.fetch(new Request('https://worker.test/api/auth/guest', {
+    method: 'POST',
+  }), env));
+  const { flush } = await expect(await worker.fetch(new Request('https://worker.test/api/flushes', {
+    method: 'POST', body: JSON.stringify({ note: 'Worker flush' }), headers: { Authorization: 'Bearer ' + token },
+  }), env), 201);
+  assert.equal(flush.status, 'queued');
 });

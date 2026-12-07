@@ -2,6 +2,7 @@
 """Convert a local LaTeX manuscript into Fineleaf's review document."""
 import argparse
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
 import html
@@ -1450,7 +1451,8 @@ def load_config(path=None, **overrides):
     return config
 
 
-def write_json(path, data, private=False):
+@contextmanager
+def atomic_text(path, private=False):
     import tempfile
 
     path = Path(path)
@@ -1459,14 +1461,19 @@ def write_json(path, data, private=False):
     try:
         with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as file:
             temp = Path(file.name)
-            json.dump(data, file, ensure_ascii=False, indent=2)
-            file.write("\n")
+            yield file
         if not private:
             temp.chmod(0o644)
         temp.replace(path)
     finally:
         if temp is not None:
             temp.unlink(missing_ok=True)
+
+
+def write_json(path, data, private=False):
+    with atomic_text(path, private) as file:
+        json.dump(data, file, ensure_ascii=False, indent=2)
+        file.write("\n")
 
 
 def build(config):

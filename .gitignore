@@ -5,7 +5,9 @@ data/*.db
 data/*.db-*
 data/*.sqlite
 data/*.sqlite-*
-data/live_pull.json
+**/data/live_pull.json
+**/data/watch/
+**/data/watch_*
 data/comments.json
 data/audit_log.jsonl
 data/pdf_map.json
