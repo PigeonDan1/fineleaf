@@ -5,7 +5,7 @@ import { domProjection, domRange, locate, selectionAnchor } from './anchors.mjs'
 import { paperNavigation } from './paper-links.mjs';
 import { applyHumanAvatar, buildAuthorMarkup } from './avatars.mjs';
 import { createMenu } from './menu.mjs';
-import { canEditEntry, canManageWorkspace, canResolveThreads, parseShareFragment } from './core/roles.mjs';
+import { canDeleteEntry, canEditEntry, canManageWorkspace, canResolveThreads, parseShareFragment } from './core/roles.mjs';
 import { applyTranslations, bindTranslation, currentLanguage, errorMessage, initializeLanguage, t, toggleLanguage } from './i18n.mjs';
 (() => {
   'use strict';
@@ -20,6 +20,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
   const demo = window.FINELEAF_DEMO === true;
   const demoAdapter = demo ? import('./demo-adapter.mjs') : null;
   let auth = demo ? null : loadAuth();
+  let authSessionId = auth ? 1 : 0;
   let config;
   let authTab = 'login';
   let authErrorCode = '';
@@ -110,6 +111,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
   }
 
   function saveAuth(obj) {
+    if (!obj) authSessionId++;
     auth = obj;
     if (demo) return;
     try {
@@ -134,6 +136,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
 
   async function request(url, options = {}, retry = true) {
     const session = auth;
+    const sessionId = authSessionId;
     const headers = new Headers(options.headers);
     if (options.body) headers.set('Content-Type', 'application/json');
     if (session?.token) headers.set('Authorization', `Bearer ${session.token}`);
@@ -146,14 +149,19 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     }
     if (response.ok) return response;
     const {code, commentId} = await response.json().catch(() => ({}));
-    if (code === 'ERR_UNAUTHORIZED' && session === auth && retry) {
-      if (config?.authMode === 'none') {
-        guestRefresh ??= signIn('guest', {username:session?.currentUser}).finally(() => { guestRefresh = null; });
-        await guestRefresh;
-        return request(url, options, false);
+    if (code === 'ERR_UNAUTHORIZED' && retry) {
+      if (config?.authMode === 'none' && auth && authSessionId === sessionId) {
+        if (session === auth) {
+          guestRefresh ??= signIn('guest', {username:session?.currentUser}, {keepSession:true}).finally(() => { guestRefresh = null; });
+          await guestRefresh;
+        } else if (guestRefresh) {
+          await guestRefresh;
+        }
+        if (auth && authSessionId === sessionId) return request(url, options, false);
+      } else if (session === auth) {
+        saveAuth(null);
+        showAuthGate(code);
       }
-      saveAuth(null);
-      showAuthGate(code);
     }
     throw Object.assign(new Error(code || 'ERR_INTERNAL'), {code, commentId});
   }
@@ -176,8 +184,9 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     return (await request('./api/pdf' + version)).arrayBuffer();
   }
 
-  async function signIn(action, body) {
+  async function signIn(action, body, { keepSession = false } = {}) {
     const response = await request('./api/auth/' + action, {method:'POST', body:JSON.stringify(body)}, false);
+    if (!keepSession) authSessionId++;
     saveAuth(await response.json());
   }
 
@@ -205,6 +214,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     flushRequest = null;
     activeFlush = lastFlush = null;
     onlineUsers = [];
+    hideAvatarTooltip();
     $('collaborators').replaceChildren();
     $('collaborators').hidden = true;
     authGate.hidden = false;
@@ -336,7 +346,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     bindTranslation($('user-mode-badge'), '', modeKey);
 
     const isOwner = canManageWorkspace(auth.currentRole);
-    const showEditName = config.authMode === 'none';
+    const showEditName = Boolean(auth);
     const showManageUsers = config.authMode === 'accounts' && isOwner;
     const showShareLinks = config.authMode !== 'none' && isOwner;
     const showLogout = config.authMode !== 'none';
@@ -607,16 +617,39 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
   }
 
   const nameDialog = $('name-dialog');
-  function resetNameDialog() {
-    nameDialog.close();
-    $('name-input').value = '';
+  const nameError = $('name-error');
+  const nameSave = $('name-save');
+  let nameGeneration = 0;
+  let nameRequestSeq = 0;
+  let nameErrorCode = '';
+
+  function showNameError(code = '') {
+    nameErrorCode = code;
+    nameError.hidden = !code;
+    nameError.textContent = code ? errorMessage({ code }) : '';
   }
-  nameDialog.addEventListener('close', () => {
+
+  function clearNameDialogState() {
+    nameGeneration++;
     $('name-input').value = '';
+    nameSave.disabled = false;
+    showNameError('');
+  }
+
+  function resetNameDialog() {
+    clearNameDialogState();
+    if (nameDialog.open) nameDialog.close();
+  }
+
+  nameDialog.addEventListener('close', () => {
+    clearNameDialogState();
     restoreFocusToMenuButton();
   });
   $('btn-edit-name').addEventListener('click', () => {
     const input = $('name-input');
+    showNameError('');
+    nameSave.disabled = false;
+    input.minLength = config?.authMode === 'accounts' ? 2 : 1;
     input.value = auth.currentUser;
     showMenuDialog(nameDialog);
     input.select();
@@ -624,21 +657,31 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
   $('name-cancel').addEventListener('click', () => nameDialog.close());
   $('name-form').addEventListener('submit', async event => {
     event.preventDefault();
-    const button = event.submitter;
-    button.disabled = true;
+    if (nameSave.disabled || !auth) return;
+    const gen = nameGeneration;
+    const seq = ++nameRequestSeq;
+    const sessionId = authSessionId;
+    nameSave.disabled = true;
+    showNameError('');
     try {
-      await signIn('guest', {username:$('name-input').value});
-      if (!auth || config?.authMode !== 'none') return;
-      const state = await api('./api/state');
-      if (!auth || config?.authMode !== 'none') return;
+      const res = await api('./api/auth/me', {
+        method: 'PATCH',
+        body: JSON.stringify({ username: $('name-input').value }),
+      });
+      if (!auth || authSessionId !== sessionId || seq !== nameRequestSeq) return;
+      mutationEpoch++;
+      saveAuth(res);
       renderIdentity();
-      renderPresence(state.onlineUsers);
       updatePendingButtons();
-      nameDialog.close();
+      if (gen === nameGeneration && nameDialog.open) nameDialog.close();
+      const state = await api('./api/state').catch(() => null);
+      if (state && auth && authSessionId === sessionId && seq === nameRequestSeq) renderPresence(state.onlineUsers);
     } catch (error) {
-      toast(error.code || 'ERR_INTERNAL');
+      if (auth && authSessionId === sessionId && seq === nameRequestSeq && gen === nameGeneration && nameDialog.open) {
+        showNameError(error.code || 'ERR_INTERNAL');
+      }
     } finally {
-      button.disabled = false;
+      if (gen === nameGeneration) nameSave.disabled = false;
     }
   });
 
@@ -1272,6 +1315,67 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     return null;
   }
 
+  const avatarTooltip = $('avatar-tooltip');
+  const collaboratorsGroup = $('collaborators');
+  let avatarTooltipTarget = null;
+
+  function hideAvatarTooltip() {
+    if (avatarTooltipTarget) {
+      avatarTooltipTarget.removeAttribute('aria-describedby');
+      avatarTooltipTarget = null;
+    }
+    avatarTooltip.hidden = true;
+    avatarTooltip.textContent = '';
+  }
+
+  function positionAvatarTooltip(target) {
+    const label = target?.dataset.tooltip || '';
+    if (!label || !target.isConnected) return hideAvatarTooltip();
+    avatarTooltip.textContent = label;
+    avatarTooltip.hidden = false;
+    const rect = target.getBoundingClientRect();
+    const tip = avatarTooltip.getBoundingClientRect();
+    const left = Math.max(8, Math.min(rect.left + rect.width / 2 - tip.width / 2, window.innerWidth - tip.width - 8));
+    let top = rect.bottom + 6;
+    if (top + tip.height > window.innerHeight - 8) top = Math.max(8, rect.top - tip.height - 6);
+    avatarTooltip.style.left = Math.round(left) + 'px';
+    avatarTooltip.style.top = Math.round(top) + 'px';
+  }
+
+  function showAvatarTooltip(target) {
+    if (!target?.dataset.tooltip) return;
+    if (avatarTooltipTarget && avatarTooltipTarget !== target) {
+      avatarTooltipTarget.removeAttribute('aria-describedby');
+    }
+    avatarTooltipTarget = target;
+    target.setAttribute('aria-describedby', 'avatar-tooltip');
+    positionAvatarTooltip(target);
+  }
+
+  collaboratorsGroup.addEventListener('pointerover', event => {
+    const chip = event.target.closest('.collaborator');
+    if (chip) showAvatarTooltip(chip);
+  });
+  collaboratorsGroup.addEventListener('pointerout', event => {
+    const chip = event.target.closest('.collaborator');
+    if (chip && chip === avatarTooltipTarget && !chip.contains(event.relatedTarget)) hideAvatarTooltip();
+  });
+  collaboratorsGroup.addEventListener('focusin', event => {
+    const chip = event.target.closest('.collaborator');
+    if (chip) showAvatarTooltip(chip);
+  });
+  collaboratorsGroup.addEventListener('focusout', event => {
+    const chip = event.target.closest('.collaborator');
+    if (chip && chip === avatarTooltipTarget && !chip.contains(event.relatedTarget)) hideAvatarTooltip();
+  });
+  collaboratorsGroup.addEventListener('scroll', hideAvatarTooltip);
+  window.addEventListener('resize', () => {
+    if (avatarTooltipTarget?.isConnected && !avatarTooltip.hidden) positionAvatarTooltip(avatarTooltipTarget);
+  });
+  window.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !avatarTooltip.hidden) hideAvatarTooltip();
+  });
+
   function renderPresence(users = []) {
     const others = users
       .map(normalizePresenceEntry)
@@ -1279,23 +1383,24 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     if (others.length === onlineUsers.length &&
         others.every((entry, i) => entry.name === onlineUsers[i].name && entry.role === onlineUsers[i].role)) return;
     onlineUsers = others;
-    const group = $('collaborators');
-    group.replaceChildren(...others.map(({ name, role }) => {
+    collaboratorsGroup.replaceChildren(...others.map(({ name, role }) => {
       const chip = document.createElement('span');
       chip.className = 'avatar collaborator';
+      chip.tabIndex = 0;
       chip.dataset.collaboratorName = name;
       if (role) {
         chip.dataset.role = role;
-        bindTranslation(chip, 'title', 'collaboratorWithRole', { name, role: { key: role } });
+        bindTranslation(chip, 'data-tooltip', 'collaboratorWithRole', { name, role: { key: role } });
         bindTranslation(chip, 'aria-label', 'collaboratorWithRole', { name, role: { key: role } });
       } else {
-        chip.title = name;
+        chip.dataset.tooltip = name;
         chip.setAttribute('aria-label', name);
       }
       applyHumanAvatar(chip, name);
       return chip;
     }));
-    group.hidden = !others.length;
+    if (avatarTooltipTarget && !avatarTooltipTarget.isConnected) hideAvatarTooltip();
+    collaboratorsGroup.hidden = !others.length;
   }
 
   function escapeHtml(s) {
@@ -1810,7 +1915,8 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     const isAiDelete = isRootAccepted && isAi && !hasRootSuggestion;
     const isExpanded = c.id === activeCommentId || replyingCommentId === c.id;
     const canResolve = canResolveThreads(auth.currentRole);
-    const canEdit = entry => canEditEntry(auth.currentRole, auth.currentActorId, entry);
+    const canEdit = entry => canEditEntry(auth.currentActorId, entry);
+    const canDelete = entry => canDeleteEntry(auth.currentRole, auth.currentActorId, entry);
     const acceptButton = (source, accepted, style = '') => canResolve ?
       `<button type="button" class="mini-btn ${style} ${accepted ? 'is-on' : ''}" data-accept-source="${escapeHtml(source)}">
         ${accepted ? t('undo') : t('acceptPreview')}
@@ -1863,8 +1969,8 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
             ${buildAuthorHtml(r.author)}
             <span>
               <span style="color:var(--text-light);font-size:10.5px;">${formatTime(r.updatedAt)}</span>
-              ${canEdit(r) ? `<button type="button" class="cc-act-btn" data-reply-edit="${escapeHtml(r.id)}">${t('edit')}</button>
-              <button type="button" class="cc-act-btn danger" data-reply-del="${escapeHtml(r.id)}">${t('delete')}</button>` : ''}
+              ${canEdit(r) ? `<button type="button" class="cc-act-btn" data-reply-edit="${escapeHtml(r.id)}">${t('edit')}</button>` : ''}
+              ${canDelete(r) ? `<button type="button" class="cc-act-btn danger" data-reply-del="${escapeHtml(r.id)}">${t('delete')}</button>` : ''}
             </span>
           </div>
           ${r.text ? `<div class="reply-text">${renderLatexInlineText(r.text)}</div>` : ''}
@@ -1913,7 +2019,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
         <button type="button" class="cc-act-btn" data-act-reply>${t('replyButton', {count:replyCount})}</button>
         ${canEdit(c) ? `<button type="button" class="cc-act-btn" data-act-edit>${t('edit')}</button>` : ''}
         ${canResolve ? `<button type="button" class="cc-act-btn" data-act-dismiss>${c.status === 'dismissed' ? t('restore') : t('dismiss')}</button>` : ''}
-        ${canEdit(c) ? `<button type="button" class="cc-act-btn danger" data-act-delete>${t('delete')}</button>` : ''}
+        ${canDelete(c) ? `<button type="button" class="cc-act-btn danger" data-act-delete>${t('delete')}</button>` : ''}
       </div>
       ${(repliesHtml || replyBox) ? `<div class="cc-replies">
         ${repliesHtml}
@@ -2546,7 +2652,9 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
   function switchLanguage() {
     toggleLanguage();
     showAuthError(authErrorCode);
+    showNameError(nameErrorCode);
     showUsersError(usersErrorCode);
+    if (avatarTooltipTarget?.isConnected && !avatarTooltip.hidden) positionAvatarTooltip(avatarTooltipTarget);
     if (usersDialog.open) {
       renderUsersSummary();
       renderUsersList();

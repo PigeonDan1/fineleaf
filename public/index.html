@@ -354,13 +354,14 @@
   </dialog>
   <dialog id="name-dialog" class="auth-card workspace-dialog" aria-labelledby="name-heading">
     <form id="name-form">
+      <div id="name-error" class="auth-error" role="alert" hidden></div>
       <div class="field">
         <label id="name-heading" for="name-input" data-i18n="displayName"></label>
         <input id="name-input" type="text" maxlength="40" autocomplete="nickname" required />
       </div>
       <div class="modal-actions">
         <button type="button" id="name-cancel" class="btn-ghost" data-i18n="cancel"></button>
-        <button type="submit" class="btn-primary" data-i18n="save"></button>
+        <button type="submit" id="name-save" class="btn-primary" data-i18n="save"></button>
       </div>
     </form>
   </dialog>
@@ -409,6 +410,7 @@
 
   <!-- Toast -->
   <div id="toast" class="toast" role="status" hidden></div>
+  <div id="avatar-tooltip" class="avatar-tooltip" role="tooltip" hidden></div>
 
   <script type="module" src="./app.js"></script>
 </body>

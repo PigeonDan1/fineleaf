@@ -1,6 +1,6 @@
 const storageKey = 'fineleaf_lang_v1';
 const locales = ['en', 'zh-CN'];
-const attributes = ['', 'placeholder', 'title', 'aria-label', 'alt'];
+const attributes = ['', 'placeholder', 'title', 'aria-label', 'alt', 'data-tooltip'];
 const catalogs = {};
 let language = 'en';
 

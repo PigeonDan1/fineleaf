@@ -10,6 +10,7 @@ import { demoFlush } from '../src/core/flushes.mjs';
 import { paperBlocks, plain } from '../src/core/paper.mjs';
 import { describe } from '../src/core/anchors.mjs';
 import { formatShareFragment, parseShareFragment } from '../src/core/roles.mjs';
+import { importSnapshot, listPresence, touchPresence } from '../src/core/store.mjs';
 
 test('inline math markup preserves source text for anchors', () => {
   assert.equal(plain('For <span class="math-inline" data-latex="x&#x27; &lt; y">$x&#x27; &lt; y$</span>.'),
@@ -306,6 +307,258 @@ test('Accounts validate signup, resolve invite roles and assign just one owner d
   await expect(await signUp(second), 403, 'ERR_SIGNUP_DISABLED');
 });
 
+test('PATCH /api/auth/me updates display names across none, passcode and accounts modes while preserving actor IDs', async t => {
+  await t.test('none mode', async child => {
+    const { call } = fixture(child, 'none', { AUTH_DEFAULT_USER: 'Local Author' });
+    await expect(await call('/api/auth/me', patch({ username: 'Nobody' })), 401, 'ERR_UNAUTHORIZED');
+    await expect(await call('/api/auth/me', { method: 'PATCH', body: { username: 'Agent' },
+      headers: { 'X-Sync-Key': 'test-sync-key' } }), 403, 'ERR_FORBIDDEN');
+    const session = await expect(await call('/api/auth/guest', { body: {} }));
+    await expect(await call('/api/state', { token: session.token }));
+    for (const bad of ['', '   ', 'Bad\nName', 'x'.repeat(41)]) {
+      await expect(await call('/api/auth/me', patch({ username: bad }, session.token)), 400, 'ERR_USERNAME');
+    }
+    const renamed = await expect(await call('/api/auth/me', patch({ username: '  Solo Renamed  ' }, session.token)));
+    assert.equal(renamed.currentUser, 'Solo Renamed');
+    assert.equal(renamed.currentRole, 'owner');
+    assert.equal(renamed.currentActorId, session.currentActorId);
+    const state = await expect(await call('/api/state', { token: renamed.token }));
+    assert.equal(state.currentUser, 'Solo Renamed');
+    assert.deepEqual(state.onlineUsers, ['Solo Renamed']);
+  });
+
+  await t.test('passcode mode', async child => {
+    const { call } = fixture(child, 'passcode', passcodes);
+    for (const [role, passcode] of [['owner', passcodes.AUTH_PASSCODE_OWNER],
+      ['author', passcodes.AUTH_PASSCODE_AUTHOR], ['reviewer', passcodes.AUTH_PASSCODE_REVIEWER]]) {
+      const loginRes = await loginAs(call, { username: `Initial ${role}`, passcode });
+      await expect(await call('/api/state', { token: loginRes.token }));
+      const note = (await expect(await call('/api/comments', {
+        body: anchored('Alpha sentence', { comment: `By ${role}` }), token: loginRes.token,
+      }), 201)).comment;
+      await expect(await call('/api/auth/me', patch({ username: 'Bad\tName' }, loginRes.token)), 400, 'ERR_USERNAME');
+      const renamed = await expect(await call('/api/auth/me', patch({ username: `Renamed ${role}` }, loginRes.token)));
+      assert.equal(renamed.currentUser, `Renamed ${role}`);
+      assert.equal(renamed.currentRole, role);
+      assert.equal(renamed.currentActorId, loginRes.currentActorId);
+      const state = await expect(await call('/api/state', { token: renamed.token }));
+      assert.ok(state.onlineUsers.includes(`Renamed ${role}`));
+      assert.ok(!state.onlineUsers.includes(`Initial ${role}`));
+      await expect(await call('/api/comments/' + note.id, patch({ comment: 'Edited after rename' }, renamed.token)));
+      await expect(await call('/api/comments/' + note.id, { method: 'DELETE', token: renamed.token }));
+    }
+  });
+
+  await t.test('accounts mode', async child => {
+    const { call } = fixture(child, 'accounts', invites);
+    await registerAs(call, {
+      username: 'Owner User', email: 'owner@example.test', password: 'fixture-password', inviteCode: invites.AUTH_INVITE_AUTHOR,
+    });
+    const alice = await registerAs(call, {
+      username: 'Alice', email: 'alice@example.test', password: 'fixture-password', inviteCode: invites.AUTH_INVITE_REVIEWER,
+    });
+    await registerAs(call, {
+      username: 'Éditeur', email: 'editeur@example.test', password: 'fixture-password', inviteCode: invites.AUTH_INVITE_REVIEWER,
+    });
+    const aliceSecondSession = await loginAs(call, { identifier: 'alice@example.test', password: 'fixture-password' });
+    await expect(await call('/api/state', { token: alice.token }));
+    const aliceNote = (await expect(await call('/api/comments', {
+      body: anchored('Beta sentence', { comment: 'Alice note' }), token: alice.token,
+    }), 201)).comment;
+
+    for (const bad of ['A', 'Bad\nUser', 'x'.repeat(41)]) {
+      await expect(await call('/api/auth/me', patch({ username: bad }, alice.token)), 400, 'ERR_USERNAME');
+    }
+    await expect(await call('/api/auth/me', patch({ username: 'owner user' }, alice.token)), 409, 'ERR_USER_EXISTS');
+    await expect(await call('/api/auth/me', patch({ username: 'éditeur' }, alice.token)), 409, 'ERR_USER_EXISTS');
+
+    const cased = await expect(await call('/api/auth/me', patch({ username: 'alice' }, alice.token)));
+    assert.equal(cased.currentUser, 'alice');
+    const renamed = await expect(await call('/api/auth/me', patch({ username: 'Alice Renamed' }, cased.token)));
+    assert.equal(renamed.currentUser, 'Alice Renamed');
+    assert.equal(renamed.currentRole, 'reviewer');
+    assert.equal(renamed.currentActorId, alice.currentActorId);
+    assert.equal(decodeToken(renamed.token).tv, 1);
+
+    const secondState = await expect(await call('/api/state', { token: aliceSecondSession.token }));
+    assert.equal(secondState.currentUser, 'Alice Renamed');
+    assert.ok(secondState.onlineUsers.includes('Alice Renamed'));
+    assert.ok(!secondState.onlineUsers.includes('Alice'));
+    assert.ok(!secondState.onlineUsers.includes('alice'));
+
+    await expect(await call('/api/comments/' + aliceNote.id, patch({ comment: 'Still editable' }, renamed.token)));
+    await expect(await call('/api/auth/login', { body: { identifier: 'Alice', password: 'fixture-password' } }), 401, 'ERR_CREDENTIALS');
+    const relogin = await loginAs(call, { identifier: 'Alice Renamed', password: 'fixture-password' });
+    assert.equal(relogin.currentActorId, alice.currentActorId);
+  });
+
+  await t.test('rejects stale epoch on concurrent snapshot import during account rename', async child => {
+    const rawDb = openDatabase(':memory:');
+    let snapshotToImport = null;
+    let triggerImport = false;
+    const db = {
+      prepare: sql => rawDb.prepare(sql),
+      async batch(statements) {
+        if (triggerImport && statements.some(s => s.statement?.sourceSQL?.startsWith('UPDATE review_users SET username='))) {
+          triggerImport = false;
+          await importSnapshot(rawDb, snapshotToImport);
+        }
+        return rawDb.batch(statements);
+      },
+      close: () => rawDb.close(),
+    };
+    const { call, sync } = fixture(child, 'accounts', invites, { db });
+    const owner = await registerAs(call, {
+      username: 'Alice', email: 'alice@example.test', password: 'fixture-password', inviteCode: invites.AUTH_INVITE_AUTHOR,
+    });
+    snapshotToImport = await expect(await sync('/api/db/export'));
+    triggerImport = true;
+    await expect(await call('/api/auth/me', patch({ username: 'Hijacked' }, owner.token)), 401, 'ERR_UNAUTHORIZED');
+    const row = rawDb.prepare('SELECT username FROM review_users WHERE id=?').bind(owner.currentActorId).first();
+    assert.equal(row.username, 'Alice');
+  });
+
+  await t.test('enforces Unicode case-insensitive uniqueness atomically across creation, rename, login and snapshots', async child => {
+    const rawDb = openDatabase(':memory:');
+    let barrier = null;
+    const db = {
+      prepare: sql => rawDb.prepare(sql),
+      async batch(statements) {
+        if (barrier && statements.length === 2 &&
+            statements[1].statement?.sourceSQL === 'SELECT id,username FROM review_users') {
+          const result = await rawDb.batch(statements);
+          barrier.arrived++;
+          if (barrier.arrived >= 2) barrier.release.resolve();
+          else await barrier.release.promise;
+          return result;
+        }
+        return rawDb.batch(statements);
+      },
+      close: () => rawDb.close(),
+    };
+    const { call, sync } = fixture(child, 'accounts', invites, { db });
+    const kelvin = '\u212Aate';
+    const kate = await registerAs(call, {
+      username: 'Kate', email: 'kate@example.test', password: 'fixture-password', inviteCode: invites.AUTH_INVITE_AUTHOR,
+    });
+    await expect(await call('/api/auth/register', {
+      body: { username: kelvin, email: 'k2@example.test', password: 'fixture-password', inviteCode: invites.AUTH_INVITE_REVIEWER },
+    }), 409, 'ERR_USER_EXISTS');
+    await expect(await call(accountPath, {
+      token: kate.token,
+      body: { username: kelvin, email: 'k2@example.test', password: 'fixture-password', role: 'reviewer' },
+    }), 409, 'ERR_USER_EXISTS');
+    const bob = await registerAs(call, {
+      username: 'Bob', email: 'bob@example.test', password: 'fixture-password', inviteCode: invites.AUTH_INVITE_REVIEWER,
+    });
+    await expect(await call('/api/auth/me', patch({ username: kelvin }, bob.token)), 409, 'ERR_USER_EXISTS');
+    const kLogin = await loginAs(call, { identifier: kelvin, password: 'fixture-password' });
+    assert.equal(kLogin.currentActorId, kate.currentActorId);
+
+    const rev2 = await registerAs(call, {
+      username: kelvin + 'Two', email: 'k3@example.test', password: 'fixture-password', inviteCode: invites.AUTH_INVITE_REVIEWER,
+    });
+    await expect(await call('/api/auth/me', patch({ username: 'KateTwo' }, kate.token)), 409, 'ERR_USER_EXISTS');
+    const kRevLogin = await loginAs(call, { identifier: 'katetwo', password: 'fixture-password' });
+    assert.equal(kRevLogin.currentActorId, rev2.currentActorId);
+
+    const baseSnap = await expect(await sync('/api/db/export'));
+
+    barrier = { arrived: 0, release: Promise.withResolvers() };
+    const concurrentReg = await Promise.all([
+      call('/api/auth/register', {
+        body: { username: 'Éditeur', email: 'ed1@example.test', password: 'fixture-password', inviteCode: invites.AUTH_INVITE_REVIEWER },
+      }),
+      call('/api/auth/register', {
+        body: { username: 'éditeur', email: 'ed2@example.test', password: 'fixture-password', inviteCode: invites.AUTH_INVITE_REVIEWER },
+      }),
+    ]);
+    barrier = null;
+    assert.deepEqual(concurrentReg.map(r => r.status).sort(), [201, 409]);
+    await expect(concurrentReg.find(r => r.status === 409), 409, 'ERR_USER_EXISTS');
+
+    barrier = { arrived: 0, release: Promise.withResolvers() };
+    const concurrentRename = await Promise.all([
+      call('/api/auth/me', patch({ username: 'ÜserRace' }, kate.token)),
+      call('/api/auth/me', patch({ username: 'üserrace' }, bob.token)),
+    ]);
+    barrier = null;
+    assert.deepEqual(concurrentRename.map(r => r.status).sort(), [200, 409]);
+    await expect(concurrentRename.find(r => r.status === 409), 409, 'ERR_USER_EXISTS');
+
+    // Upgraded workspaces with pre-existing Unicode-equivalent accounts (e.g. Éva and éva) export & restore cleanly
+    const legacySnapEnv = fixture(child, 'accounts', invites);
+    const destSnapEnv = fixture(child, 'accounts', invites);
+    const legacyUsers = [
+      ['legacy-1', 'eva1@example.test', 'Éva', baseSnap.users[0].password_hash, 'owner', 1, '2026-01-01T00:00:00.000Z'],
+      ['legacy-2', 'eva2@example.test', 'éva', baseSnap.users[0].password_hash, 'reviewer', 1, '2026-01-01T00:00:00.000Z'],
+    ];
+    for (const row of legacyUsers) {
+      legacySnapEnv.db.prepare('INSERT INTO review_users VALUES (?,?,?,?,?,?,?)').bind(...row).run();
+    }
+    const exportedLegacy = await expect(await legacySnapEnv.sync('/api/db/export'));
+    assert.deepEqual(exportedLegacy.users.map(u => u.username), ['Éva', 'éva']);
+    await expect(await destSnapEnv.sync('/api/db/import', { body: exportedLegacy }));
+    assert.deepEqual(await expect(await destSnapEnv.sync('/api/db/export')), exportedLegacy);
+    assert.deepEqual(
+      destSnapEnv.db.prepare('SELECT username FROM review_users ORDER BY rowid').all().results.map(r => r.username),
+      ['Éva', 'éva'],
+    );
+    await expect(await destSnapEnv.call('/api/auth/register', {
+      body: { username: 'Éva', email: 'new@example.test', password: 'fixture-password', inviteCode: invites.AUTH_INVITE_REVIEWER },
+    }), 409, 'ERR_USER_EXISTS');
+  });
+
+  await t.test('tracks online presence by actor ID across shared display names and legacy presence tables', async child => {
+    const dir = await mkdtemp(join(tmpdir(), 'fineleaf-presence-'));
+    child.after(() => rm(dir, { recursive: true, force: true }));
+    const file = join(dir, 'legacy.db');
+    const legacy = openDatabase(file);
+    legacy.prepare('DROP TABLE review_presence_actors').run();
+    legacy.prepare('CREATE TABLE review_presence (username TEXT PRIMARY KEY, seen_at INTEGER NOT NULL)').run();
+    legacy.prepare('INSERT INTO review_presence VALUES (?,?)').bind('Stale', Date.now() + 60_000).run();
+    legacy.close();
+
+    const handleA = openDatabase(file);
+    const handleB = openDatabase(file);
+    child.after(() => { handleA.close(); handleB.close(); });
+    await touchPresence(handleA, { actorId: 'actor-a', username: 'Alpha' });
+    await touchPresence(handleB, { actorId: 'actor-b', username: 'Beta' });
+    assert.deepEqual(await listPresence(handleA, { actorId: 'actor-obs', username: 'Observer' }), ['Alpha', 'Beta', 'Observer']);
+    assert.equal((await listPresence(handleB)).length, 3);
+
+    handleA.prepare('DROP TABLE review_presence_actors').run();
+    const handleC = openDatabase(file);
+    const handleD = openDatabase(file);
+    child.after(() => { handleC.close(); handleD.close(); });
+    await Promise.all([
+      touchPresence(handleC, { actorId: 'actor-1', username: 'One' }),
+      touchPresence(handleD, { actorId: 'actor-2', username: 'Two' }),
+    ]);
+    assert.deepEqual(await listPresence(handleC, { actorId: 'actor-2', username: 'Two' }), ['One', 'Two']);
+
+    const { call, db, sync } = fixture(child, 'passcode', passcodes);
+    db.prepare('DROP TABLE review_presence_actors').run();
+    db.prepare('CREATE TABLE review_presence (username TEXT PRIMARY KEY, seen_at INTEGER NOT NULL)').run();
+    db.prepare('INSERT INTO review_presence VALUES (?,?)').bind('Stale', Date.now() + 60_000).run();
+    const emptySnapshot = await expect(await sync('/api/db/export'));
+    await expect(await sync('/api/db/import', { body: emptySnapshot }));
+
+    const userA = await loginAs(call, { username: 'Same Name', passcode: passcodes.AUTH_PASSCODE_REVIEWER });
+    const userB = await loginAs(call, { username: 'Same Name', passcode: passcodes.AUTH_PASSCODE_AUTHOR });
+    const observer = await loginAs(call, { username: 'Observer', passcode: passcodes.AUTH_PASSCODE_OWNER });
+    for (const u of [userA, userB, observer]) await expect(await call('/api/state', { token: u.token }));
+    assert.equal((await expect(await call('/api/health'))).online, 3);
+
+    const renamed = await expect(await call('/api/auth/me', patch({ username: 'Renamed A' }, userA.token)));
+    const observerState = await expect(await call('/api/state', { token: observer.token }));
+    assert.deepEqual(observerState.onlineUsers, ['Observer', 'Renamed A', 'Same Name']);
+    const renamedState = await expect(await call('/api/state', { token: renamed.token }));
+    assert.deepEqual(renamedState.onlineUsers, ['Observer', 'Renamed A', 'Same Name']);
+    assert.equal((await expect(await call('/api/health'))).online, 3);
+  });
+});
+
 test('Account provisioning enforces one owner and transfers ownership while revoking both sessions', async t => {
   const { call, db, sync } = fixture(t, 'accounts');
   const editor = { username: 'Editor', email: 'editor@test.invalid', password: 'initial-password', role: 'owner' };
@@ -452,10 +705,25 @@ for (const mode of ['passcode', 'accounts']) {
     await expect(await call(replyPath, { method: 'DELETE', token: reviewer.token }));
     const { reply: other } = await expect(await call(replies, { body: { text: 'Other reply' },
       token: author.token }), 201);
-    await expect(await call(replies + '/' + other.id, patch({ text: 'Moderated reply' }, owner.token)));
+    await expect(await call(replies + '/' + other.id, patch({ text: 'Moderated reply' }, owner.token)), 403, 'ERR_FORBIDDEN');
     await expect(await call(replies + '/' + other.id, { method: 'DELETE', token: owner.token }));
-    await expect(await call(path, patch({ title: 'Moderated title' }, owner.token)));
+    await expect(await call(path, patch({ title: 'Moderated title' }, owner.token)), 403, 'ERR_FORBIDDEN');
+    await expect(await call(path, patch({ status: 'dismissed', title: 'Moderated title' }, owner.token)), 403, 'ERR_FORBIDDEN');
+    await expect(await call(path, patch({ status: 'dismissed' }, owner.token)));
+    await expect(await call(replies + '/' + ai.id, patch({ text: 'No AI edit' }, owner.token)), 403, 'ERR_AI_COMMENT');
+    await expect(await call(replies + '/' + ai.id, { method: 'DELETE', token: owner.token }), 403, 'ERR_AI_COMMENT');
     await expect(await call(path, { method: 'DELETE', token: owner.token }));
+    const ownerThread = await expect(await call('/api/comments', {
+      body: anchored('Alpha sentence', { comment: 'Owner thread' }), token: owner.token,
+    }), 201);
+    const ownerThreadPath = '/api/comments/' + ownerThread.comment.id;
+    const ownerReply = await expect(await call(ownerThreadPath + '/replies', {
+      body: { text: 'Owner reply' }, token: owner.token,
+    }), 201);
+    await expect(await call(ownerThreadPath, patch({ title: 'Owner edited' }, owner.token)));
+    await expect(await call(ownerThreadPath + '/replies/' + ownerReply.reply.id, patch({ text: 'Owner reply edited' }, owner.token)));
+    await expect(await call(ownerThreadPath + '/replies/' + ownerReply.reply.id, { method: 'DELETE', token: owner.token }));
+    await expect(await call(ownerThreadPath, { method: 'DELETE', token: owner.token }));
     const own = await expect(await call('/api/comments', { body: anchored('Beta sentence'), token: reviewer.token }), 201);
     await expect(await call('/api/comments/' + own.comment.id, { method: 'DELETE', token: reviewer.token }));
     await expect(await sync('/api/sync/comments', { body: { comments: [{ id: 'system-note', ...anchored('Gamma') }] } }));

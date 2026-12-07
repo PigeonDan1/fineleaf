@@ -18,7 +18,11 @@ export function parseShareFragment(fragment) {
 export const canManageWorkspace = role => role === 'owner';
 export const canResolveThreads = role => canManageWorkspace(role) || role === 'author';
 
-export function canEditEntry(role, actorId, entry) {
+export function canEditEntry(actorId, entry) {
+  return entry.author?.type !== 'ai' && Boolean(actorId && entry.author?.id === actorId);
+}
+
+export function canDeleteEntry(role, actorId, entry) {
   return entry.author?.type !== 'ai' &&
     (canManageWorkspace(role) || Boolean(actorId && entry.author?.id === actorId));
 }

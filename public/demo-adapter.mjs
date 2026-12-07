@@ -157,6 +157,20 @@ async function handle(request, pathname) {
   }
   const user = authenticate(request);
   if (!user) throw new InputError('ERR_UNAUTHORIZED', 'Sign in to continue', 401);
+  if (pathname === '/api/auth/me' && method === 'PATCH') {
+    const body = request.body ? await readBody(request, 8192) : {};
+    const username = typeof body.username === 'string' ? body.username.trim() : '';
+    if (!username || username.length > 40 || /[\p{Cc}]/u.test(username)) {
+      throw new InputError('ERR_USERNAME', 'Enter a valid display name, up to 40 characters');
+    }
+    const token = (request.headers.get('authorization') || '').match(/^Bearer\s+(.+)$/i)?.[1]?.trim();
+    const updated = { ...user, username };
+    if (token) sessions.set(token, updated);
+    return json({
+      ok: true, token, tokenType: 'Bearer',
+      ...identity(updated), authMode: 'passcode',
+    });
+  }
   if (pathname === '/api/paper' && method === 'GET') {
     return new Response(source, {headers: {'Content-Type': 'application/json', 'X-Paper-Hash': hash}});
   }

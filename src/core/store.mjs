@@ -5,9 +5,51 @@ import { pdfStatements, checkMap } from './pdf.mjs';
 import { isRole } from './roles.mjs';
 
 export const snapshotEpoch = "(SELECT value FROM review_config WHERE name='snapshot_epoch')";
+const presenceReady = new WeakSet();
 const jsonValue = value => JSON.stringify(value);
 const sqliteFold = text => text.replace(/[A-Z]/g, letter => letter.toLowerCase());
 const optionalStrings = (object, keys) => keys.every(key => object[key] == null || typeof object[key] === 'string');
+
+async function ensurePresenceTable(db) {
+  if (presenceReady.has(db)) return;
+  await db.prepare(`CREATE TABLE IF NOT EXISTS review_presence_actors (
+    actor_id TEXT PRIMARY KEY, username TEXT NOT NULL, seen_at INTEGER NOT NULL
+  )`).run();
+  presenceReady.add(db);
+}
+
+export async function touchPresence(db, user) {
+  if (!user || user.sync) return;
+  await ensurePresenceTable(db);
+  const now = Date.now(), cutoff = now - 12_000;
+  await db.batch([
+    db.prepare('DELETE FROM review_presence_actors WHERE seen_at < ?').bind(cutoff),
+    db.prepare(`INSERT INTO review_presence_actors VALUES(?,?,?) ON CONFLICT(actor_id)
+      DO UPDATE SET username=excluded.username, seen_at=excluded.seen_at`).bind(user.actorId, user.username, now),
+  ]);
+}
+
+export async function listPresence(db, user) {
+  await ensurePresenceTable(db);
+  const now = Date.now(), cutoff = now - 12_000;
+  if (user && !user.sync) {
+    const [, , { results }] = await db.batch([
+      db.prepare('DELETE FROM review_presence_actors WHERE seen_at < ?').bind(cutoff),
+      db.prepare(`INSERT INTO review_presence_actors VALUES(?,?,?) ON CONFLICT(actor_id)
+        DO UPDATE SET username=excluded.username, seen_at=excluded.seen_at`).bind(user.actorId, user.username, now),
+      db.prepare('SELECT DISTINCT username FROM review_presence_actors WHERE seen_at >= ? ORDER BY username').bind(cutoff),
+    ]);
+    return results.map(row => row.username);
+  }
+  if (user) {
+    const { results } = await db.prepare('SELECT DISTINCT username FROM review_presence_actors WHERE seen_at >= ? ORDER BY username')
+      .bind(cutoff).all();
+    return results.map(row => row.username);
+  }
+  const { results } = await db.prepare('SELECT DISTINCT actor_id FROM review_presence_actors WHERE seen_at >= ? ORDER BY actor_id')
+    .bind(cutoff).all();
+  return results.map(row => row.actor_id);
+}
 
 export async function initialize(db, seedPaper, seedComments = []) {
   if (await db.prepare('SELECT version FROM review_revision WHERE id=1').first()) return;
@@ -148,7 +190,8 @@ export async function importSnapshot(db, snapshot) {
   const invalid = () => fail('ERR_SNAPSHOT', 'Invalid Fineleaf snapshot');
   if (schemaVersion !== 2 || !Number.isSafeInteger(revision) || revision < 0 ||
       ![comments, replies, audit, users].every(Array.isArray)) invalid();
-  const writes = ['replies', 'comments', 'audit', 'paper', 'pdf', 'pdf_chunks', 'presence', 'flushes']
+  await ensurePresenceTable(db);
+  const writes = ['replies', 'comments', 'audit', 'paper', 'pdf', 'pdf_chunks', 'presence_actors', 'flushes']
     .map(table => db.prepare('DELETE FROM review_' + table));
   writes.push(...restoreFlushes(db, flushes, revision, invalid));
   function insert(sql, rows) {
@@ -217,6 +260,7 @@ export async function importSnapshot(db, snapshot) {
   }
   writes.push(db.prepare('UPDATE review_revision SET version=? WHERE id=1').bind(revision));
   writes.push(db.prepare("UPDATE review_config SET value=? WHERE name='snapshot_epoch'").bind(crypto.randomUUID()));
+  writes.push(db.prepare("INSERT INTO review_config VALUES('users_version',?) ON CONFLICT(name) DO UPDATE SET value=excluded.value").bind(crypto.randomUUID()));
   writes.push(db.prepare("DELETE FROM review_config WHERE name='passcode_versions'"));
   await db.batch(writes);
   return { revision };

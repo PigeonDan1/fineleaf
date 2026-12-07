@@ -51,8 +51,8 @@ Typography:
      - `#btn-history`: Clean clock-history icon button (`title="Revision History"`).
      - `#btn-download-pdf`: Clean download icon button (`title="Download PDF"`).
      - `#btn-lang`: Compact `EN / 中文` toggle button switching UI locale instantly without losing paper scroll or draft state.
-     - `#collaborators`: Stacked overlapping 25px circular initials showing **other currently online collaborators** (never yourself) with deterministic pastel colors; hover shows full name.
-     - `#user-menu-btn` (`#user-menu-wrap`): Compact user avatar + display name + chevron trigger opening a WAI-ARIA `#user-menu` popover with full identity metadata (`#user-role-badge`, `#user-mode-badge`) and mode-/role-matched actions (`Edit name` in `none`, `Share Links` / `Sign out` in `passcode`, `Manage Users` / `Share Links` / `Sign out` in `accounts`).
+     - `#collaborators`: Stacked overlapping 25px circular initials showing **other currently online collaborators** (never yourself) with deterministic pastel colors; hover or keyboard focus opens an instant viewport-clamped floating name tooltip (`#avatar-tooltip`).
+     - `#user-menu-btn` (`#user-menu-wrap`): Compact user avatar + display name + chevron trigger opening a WAI-ARIA `#user-menu` popover with full identity metadata (`#user-role-badge`, `#user-mode-badge`) and mode-/role-matched actions (`Edit name` across all modes, plus `Manage Users` in `accounts` for Owner, and `Share Links` / `Sign out` in `passcode` and `accounts`).
 2. **Notes Pane Header & Flush Popover (`#margin-pane .margin-header`)**:
    - **Row 1 (`.margin-header-top`)**: Left `.margin-summary` (`NOTES` title + `#margin-count`), right `.margin-header-actions` holding Owner `#btn-flush` + `#flush-badge` (or collaborator `#flush-status` badge when active) and mobile sheet close button `#btn-close-sheet`.
    - **Row 2 (`.margin-navigation`)**: Left-aligned `#btn-first-pending` and `#btn-next-pending` navigation buttons.
@@ -82,7 +82,7 @@ The auth gate uses a centered card with the paper title and a language toggle.
 - In `passcode` mode, users enter a display name and the passcode for their role.
 - In `accounts` mode, the gate shows a sign-in form for an email or username and password. When signup is enabled, a second tab offers account creation and shows an invite field when configured.
 
-The header consolidates identity, role, auth mode, and account actions into `#user-menu-btn`. Reviewers can edit their own messages. Authors can also accept, undo, dismiss, and restore threads. Owners can moderate human messages, open **Share Links** to copy an Author or Reviewer link, and manage accounts in **Manage Users** (`accounts` mode). The browser uses the same capability helpers as the server to render these controls.
+The header consolidates identity, role, auth mode, and account actions into `#user-menu-btn`. Signed-in users can update their display name in any auth mode (`none`, `passcode`, or `accounts`) while keeping their actor ID. Every human user—including the Owner—can edit only their own messages. Authors can also accept, undo, dismiss, and restore threads. Owners can delete any human message for moderation, open **Share Links** to copy an Author or Reviewer link, and manage accounts in **Manage Users** (`accounts` mode). The browser uses the same capability helpers as the server to render these controls.
 
 On startup, a `#code=` fragment fills the passcode or signup invite field and shows a short notice. The app immediately removes the code from the URL and preserves navigation anchors on other links.
 
@@ -92,7 +92,7 @@ On startup, a `#code=` fragment fills the passcode or signup invite field and sh
 
 Human avatars across `#user-avatar`, `#user-menu-avatar`, `#collaborators`, thread cards (`.cc-avatar`), and `#users-dialog` share a unified `.avatar` base and a deterministic 8-tone pastel palette (`data-avatar-tone="0".."7"`) keyed by normalized display name so every person keeps the same color everywhere in the workspace.
 
-When `author.type === 'ai'`, `.cc-author-ai` renders an inline geometric vendor SVG (`viewBox="0 0 24 24"`, zero external requests) matched by `author.name` and `author.model` against 15 preset providers (`gemini`, `openai`, `claude`, `grok`, `muse`, `deepseek`, `qwen`, `kimi`, `llama`, `mistral`, `glm`, `minimax`, `doubao`, `cursor`, `copilot`) plus a neutral nib-spark `generic` fallback (`AI Reviewer`) for unrecognized agent names. Human authors never receive vendor logos.
+When `author.type === 'ai'`, `.cc-author-ai` renders an inline geometric vendor SVG (`viewBox="0 0 24 24"`, zero external requests) on a clean transparent, borderless background in crisp neutral ink, matched by `author.name` and `author.model` against 15 preset providers (`gemini`, `openai`, `claude`, `grok`, `muse`, `deepseek`, `qwen`, `kimi`, `llama`, `mistral`, `glm`, `minimax`, `doubao`, `cursor`, `copilot`) plus a neutral nib-spark `generic` fallback (`AI Reviewer`) for unrecognized agent names. Human authors never receive vendor logos.
 
 ---
 

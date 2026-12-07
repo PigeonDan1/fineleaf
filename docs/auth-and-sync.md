@@ -8,11 +8,11 @@ If Fineleaf reports `ERR_SCHEMA_UNSUPPORTED`, initialize a fresh SQLite or D1 da
 
 | Role | Permissions |
 | --- | --- |
-| Reviewer | Read the paper, PDF, and history. Start threads, reply with suggestions, and edit or delete their own messages. |
+| Reviewer | Read the paper, PDF, and history. Start threads, reply with suggestions, update their own display name, and edit or delete their own messages. |
 | Author | Do everything a reviewer can do. Accept suggestions, undo acceptance, dismiss threads, and restore them. |
-| Owner | Do everything an author can do. Moderate any human message, post AI-attributed replies, copy share links, manage accounts, queue or cancel a Flush request, sync drafts, and import or export the database. |
+| Owner | Do everything an author can do. Delete any human message for moderation (editing remains restricted to each user’s own messages), post AI-attributed replies, copy share links, manage accounts, queue or cancel a Flush request, sync drafts, and import or export the database. |
 
-Fineleaf checks ownership against the actor ID recorded on each message. Display names can be shared and do not grant editing rights. Changing or removing an accepted proposal clears its acceptance so the new text can be reviewed.
+Fineleaf checks message ownership against the actor ID recorded on each message. Every signed-in user can update their display name via **Edit name** across `none`, `passcode`, and `accounts` modes while preserving their actor ID and active session. Display names can be shared in `none` and `passcode` modes and do not grant editing rights to another user’s messages. Changing or removing an accepted proposal clears its acceptance so the new text can be reviewed.
 
 ## Authentication modes
 

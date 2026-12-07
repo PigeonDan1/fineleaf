@@ -1,5 +1,5 @@
 import { fail } from './http.mjs';
-import { canEditEntry, canManageWorkspace, canResolveThreads } from './roles.mjs';
+import { canDeleteEntry, canEditEntry, canManageWorkspace, canResolveThreads } from './roles.mjs';
 
 const statuses = ['open', 'accepted', 'dismissed'];
 const severities = ['major', 'medium', 'minor', 'note'];
@@ -11,11 +11,19 @@ export function aiAuthor(author, actorId) {
 }
 
 function requireEdit(user, entry) {
-  if (canEditEntry(user.role, user.actorId, entry)) return;
+  if (canEditEntry(user.actorId, entry)) return;
   if (canManageWorkspace(user.role) && entry.author?.type === 'ai') {
     fail('ERR_AI_COMMENT', 'AI messages can be revised by posting a reply', 403);
   }
-  fail('ERR_FORBIDDEN', 'You can only edit or delete your own messages', 403);
+  fail('ERR_FORBIDDEN', 'You can only edit your own messages', 403);
+}
+
+function requireDelete(user, entry) {
+  if (canDeleteEntry(user.role, user.actorId, entry)) return;
+  if (canManageWorkspace(user.role) && entry.author?.type === 'ai') {
+    fail('ERR_AI_COMMENT', 'AI messages can be revised by posting a reply', 403);
+  }
+  fail('ERR_FORBIDDEN', 'You can only delete your own messages', 403);
 }
 
 function requireResolution(user) {
@@ -73,7 +81,7 @@ export function mutate({ method, pathname, body, user, state }) {
   if (!replyPath) {
     if (method === 'GET') return { data: { comment: target }, entries: [], statements: [] };
     if (method === 'DELETE') {
-      requireEdit(user, target);
+      requireDelete(user, target);
       state.comments.splice(idx, 1);
       return result('delete_comment', target, {});
     }
@@ -142,7 +150,7 @@ export function mutate({ method, pathname, body, user, state }) {
       return result('edit_reply', target, { reply, comment: target }, { replyId, text: (text || suggestion).slice(0, 140) });
     }
     if (method === 'DELETE') {
-      requireEdit(user, reply);
+      requireDelete(user, reply);
       target.replies.splice(index, 1);
       invalidateAcceptance(target, replyId, reply.suggestion);
       target.updatedAt = ts;

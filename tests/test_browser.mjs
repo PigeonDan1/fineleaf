@@ -60,20 +60,41 @@ async function upload(origin) {
 }
 
 async function checkedPage(run, options = {}) {
-  const {viewport, hasTouch = false, invalidPasscode = false, permissions = [], locale = 'en-US', workflowMediaPrefix} = options;
+  const {
+    viewport,
+    hasTouch = false,
+    invalidPasscode = false,
+    renameConflict = false,
+    expiredNoneRename = false,
+    expectedUnauthorizedPaths = [],
+    permissions = [],
+    locale = 'en-US',
+    workflowMediaPrefix,
+  } = options;
   const context = await browser.newContext({viewport, hasTouch, reducedMotion:'reduce', locale, permissions});
   const page = await context.newPage();
   page.setDefaultTimeout(9000);
   const errors = [];
   let expectedUnauthorized = 0;
-  function rejectedPasscode(url, status) {
-    return invalidPasscode && status === 401 && new URL(url).pathname === '/api/auth/login';
+  let expectedRenameConflicts = 0;
+  let expectedExpiredRenames = 0;
+  const matchedUnauthorizedPaths = [];
+  function expectedErrorStatus(url, status) {
+    const pathname = new URL(url).pathname;
+    if (invalidPasscode && status === 401 && pathname === '/api/auth/login') return 'passcode';
+    if (renameConflict && status === 409 && pathname === '/api/auth/me') return 'rename';
+    if (expiredNoneRename && status === 401 && pathname === '/api/auth/me') return 'expiredNoneRename';
+    if (status === 401 && expectedUnauthorizedPaths.includes(pathname)) return 'expected401:' + pathname;
+    return null;
   }
   page.on('pageerror', error => errors.push('pageerror ' + error.message));
   page.on('console', message => {
     if (message.type() !== 'error') return;
     const url = message.location().url;
-    if (url && rejectedPasscode(url, 401) && /status of 401/.test(message.text())) return;
+    if (url && /status of (401|409)/.test(message.text())) {
+      const status = Number(message.text().match(/status of (401|409)/)[1]);
+      if (expectedErrorStatus(url, status)) return;
+    }
     errors.push('console ' + message.text() + ' ' + url);
   });
   page.on('requestfailed', request => {
@@ -85,17 +106,25 @@ async function checkedPage(run, options = {}) {
     errors.push(`failed ${url} ${error}`);
   });
   page.on('response', response => {
-    if (rejectedPasscode(response.url(), response.status())) expectedUnauthorized++;
+    const kind = expectedErrorStatus(response.url(), response.status());
+    if (kind === 'passcode') expectedUnauthorized++;
+    else if (kind === 'rename') expectedRenameConflicts++;
+    else if (kind === 'expiredNoneRename') expectedExpiredRenames++;
+    else if (kind?.startsWith('expected401:')) matchedUnauthorizedPaths.push(kind.slice('expected401:'.length));
     else if (response.status() >= 400) errors.push(response.status() + ' ' + response.url());
   });
   try {
     await run(page);
     assert.deepEqual(errors, []);
     assert.equal(expectedUnauthorized, invalidPasscode ? 1 : 0);
+    assert.equal(expectedRenameConflicts, renameConflict ? 1 : 0);
+    assert.equal(expectedExpiredRenames, expiredNoneRename ? 1 : 0);
+    assert.deepEqual(matchedUnauthorizedPaths.slice().sort(), expectedUnauthorizedPaths.slice().sort());
   } catch (error) {
     const diagnostics = await page.evaluate(() => ({
       title:document.title,
       toast:document.querySelector('#toast:not([hidden])')?.textContent,
+      nameError:document.querySelector('#name-error:not([hidden])')?.textContent,
       pdf:document.querySelector('#pdf-status:not([hidden])')?.textContent,
     })).catch(() => ({}));
     throw new Error(JSON.stringify({url:page.url(), diagnostics, errors}), {cause:error});
@@ -947,8 +976,19 @@ async function checkFlushUi(origin) {
     await joinCollaborator('Bob', reviewerPasscode);
     await page.reload();
     await visible(page, '#btn-flush');
-    await page.locator('#collaborators .collaborator[title="Alice"]').waitFor();
-    await page.locator('#collaborators .collaborator[title="Bob"]').waitFor();
+    const flushAlice = page.locator('#collaborators .collaborator[data-collaborator-name="Alice"]');
+    const flushBob = page.locator('#collaborators .collaborator[data-collaborator-name="Bob"]');
+    await flushAlice.waitFor();
+    await flushBob.waitFor();
+    assert.equal(await flushAlice.getAttribute('title'), null);
+    assert.equal(await flushBob.getAttribute('title'), null);
+    await flushAlice.hover();
+    await visible(page, '#avatar-tooltip');
+    await textIs(page, '#avatar-tooltip', 'Alice');
+    await flushBob.hover();
+    await textIs(page, '#avatar-tooltip', 'Bob');
+    await page.locator('.paper-title').hover();
+    await page.locator('#avatar-tooltip').waitFor({state:'hidden'});
     for (const [width, height] of [[1440, 900], [1280, 800]]) {
       await page.setViewportSize({width, height});
       await checkTopbarCentering(page, `live owner ${width}x${height}`);
@@ -1137,6 +1177,129 @@ try {
       await noOverflow(page, workspace);
     }, {viewport:{width:1440, height:900}});
     console.log('PASS live none: automatic guest, display name, selection, reply, LaTeX preview and undo, bilingual UI, shareable panes');
+
+    // Expired none-mode guest session transparently refreshes and still completes the in-flight rename
+    await checkedPage(async page => {
+      await page.goto(origin + '/?lang=en');
+      await visible(page, '#app');
+      await openUserMenu(page);
+      await page.locator('#btn-edit-name').click();
+      await visible(page, '#name-dialog');
+      let expiredMe = false;
+      await page.route('**/api/auth/me', async route => {
+        if (expiredMe || route.request().method() !== 'PATCH') return route.fallback();
+        expiredMe = true;
+        await route.fulfill({
+          status: 401,
+          contentType: 'application/json',
+          body: JSON.stringify({ ok: false, code: 'ERR_UNAUTHORIZED', error: 'Expired' }),
+        });
+      });
+      await page.locator('#name-input').fill('Ada Refreshed');
+      await page.locator('#name-save').click();
+      await page.locator('#name-dialog').waitFor({state:'hidden'});
+      await page.unroute('**/api/auth/me');
+      await textIs(page, '#user-name-label', 'Ada Refreshed');
+      await page.reload();
+      await textIs(page, '#user-name-label', 'Ada Refreshed');
+    }, {viewport:{width:1440, height:900}, expiredNoneRename:true});
+    console.log('PASS live none: expired guest session refreshes and preserves completed rename');
+
+    // Concurrent state poll guest refresh before rename receives 401 + delayed pre-rename poll cannot restore old name
+    await checkedPage(async page => {
+      await page.goto(origin + '/?lang=en');
+      await visible(page, '#app');
+
+      const renameStarted = Promise.withResolvers();
+      const releaseRename401 = Promise.withResolvers();
+      let interceptedMe = false;
+      await page.route('**/api/auth/me', async route => {
+        if (interceptedMe || route.request().method() !== 'PATCH') return route.fallback();
+        interceptedMe = true;
+        renameStarted.resolve();
+        await releaseRename401.promise;
+        await route.fulfill({
+          status: 401,
+          contentType: 'application/json',
+          body: JSON.stringify({ ok: false, code: 'ERR_UNAUTHORIZED', error: 'Expired' }),
+        });
+      });
+      let interceptedState401 = false;
+      await page.route('**/api/state', async route => {
+        if (interceptedState401 || route.request().method() !== 'GET') return route.fallback();
+        interceptedState401 = true;
+        await route.fulfill({
+          status: 401,
+          contentType: 'application/json',
+          body: JSON.stringify({ ok: false, code: 'ERR_UNAUTHORIZED', error: 'Expired' }),
+        });
+      });
+
+      const initialToken = await page.evaluate(() => JSON.parse(localStorage.getItem('fineleaf_auth') || 'null')?.token);
+      const guestRefreshDone = page.waitForResponse(response => response.request().method() === 'POST' &&
+        new URL(response.url()).pathname === '/api/auth/guest' && response.status() === 200);
+      await openUserMenu(page);
+      await page.locator('#btn-edit-name').click();
+      await visible(page, '#name-dialog');
+      await page.locator('#name-input').fill('Ada After Poll Refresh');
+      try {
+        await page.locator('#name-save').click();
+        await renameStarted.promise;
+        await guestRefreshDone;
+        await page.waitForFunction(prev => {
+          const token = JSON.parse(localStorage.getItem('fineleaf_auth') || 'null')?.token;
+          return Boolean(token && token !== prev);
+        }, initialToken);
+      } finally {
+        releaseRename401.resolve();
+      }
+      await page.locator('#name-dialog').waitFor({state:'hidden'});
+      await page.unroute('**/api/auth/me');
+      await page.unroute('**/api/state');
+      await textIs(page, '#user-name-label', 'Ada After Poll Refresh');
+
+      await page.reload();
+      await textIs(page, '#user-name-label', 'Ada After Poll Refresh');
+
+      // Delayed pre-rename GET /api/state poll cannot overwrite Ada Kept back to Ada After Poll Refresh
+      const pollReady = Promise.withResolvers();
+      const releasePoll = Promise.withResolvers();
+      let interceptedPoll = false;
+      let interceptedPollRequest = null;
+      await page.route('**/api/state', async route => {
+        if (interceptedPoll || route.request().method() !== 'GET') return route.fallback();
+        interceptedPoll = true;
+        interceptedPollRequest = route.request();
+        const response = await route.fetch();
+        pollReady.resolve(response.status());
+        await releasePoll.promise;
+        await route.fulfill({ response });
+      });
+      try {
+        assert.equal(await pollReady.promise, 200);
+        await openUserMenu(page);
+        await page.locator('#btn-edit-name').click();
+        await visible(page, '#name-dialog');
+        await page.locator('#name-input').fill('Ada Kept');
+        await page.locator('#name-save').click();
+        await page.locator('#name-dialog').waitFor({state:'hidden'});
+        await textIs(page, '#user-name-label', 'Ada Kept');
+      } finally {
+        const delayedPollDelivered = interceptedPollRequest
+          ? page.waitForResponse(response => response.request() === interceptedPollRequest)
+          : null;
+        releasePoll.resolve();
+        if (delayedPollDelivered) await (await delayedPollDelivered).finished();
+      }
+      await page.unroute('**/api/state');
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      await textIs(page, '#user-name-label', 'Ada Kept');
+      const storedUser = await page.evaluate(() => JSON.parse(localStorage.getItem('fineleaf_auth') || 'null')?.currentUser);
+      assert.equal(storedUser, 'Ada Kept');
+      await page.reload();
+      await textIs(page, '#user-name-label', 'Ada Kept');
+    }, {viewport:{width:1440, height:900}, expectedUnauthorizedPaths:['/api/auth/me', '/api/state']});
+    console.log('PASS live none: concurrent poll refresh before rename 401 and delayed poll epoch guard');
   } finally {
     await new Promise(done => none.close(done));
   }
@@ -1166,11 +1329,19 @@ try {
       await openUserMenu(page);
       await textIs(page, '#user-role-badge', 'Owner');
       await textIs(page, '#user-mode-badge', 'Passcode');
-      assert.equal(await page.locator('#btn-edit-name').isVisible(), false);
+      assert.equal(await page.locator('#btn-edit-name').isVisible(), true);
       assert.equal(await page.locator('#btn-manage-users').isVisible(), false);
       assert.equal(await page.locator('#btn-share-links').isVisible(), true);
       assert.equal(await page.locator('#btn-logout').isVisible(), true);
       assert.equal(await page.locator('#user-menu-signout-sep').isVisible(), true);
+      await page.locator('#btn-edit-name').click();
+      await visible(page, '#name-dialog');
+      await page.locator('#name-input').fill('Owner Renamed');
+      await page.locator('#name-save').click();
+      await page.locator('#name-dialog').waitFor({state:'hidden'});
+      await textIs(page, '#user-name-label', 'Owner Renamed');
+      await openUserMenu(page);
+      await textIs(page, '#user-menu-name', 'Owner Renamed');
       await page.locator('#btn-share-links').click();
       const dialog = page.getByRole('dialog', {name:'Share Links'});
       await textIs(page, '#share-links-hint', 'Share a role link to prefill the passcode. Rotate passcodes in your deployment configuration to revoke access.');
@@ -1283,6 +1454,51 @@ try {
       }
     });
     console.log('PASS live passcode owner: an in-flight share-links response is discarded after sign-out');
+
+    // In-flight PATCH /api/auth/me response is discarded cleanly after sign-out
+    await checkedPage(async page => {
+      await page.goto(origin + '/?lang=en');
+      await visible(page, '#auth-passcode');
+      await page.locator('#auth-username').fill('Owner Before Logout');
+      await page.locator('#auth-passcode').fill(ownerPasscode);
+      await page.locator('#auth-submit').click();
+      await visible(page, '#app');
+
+      const renameReady = Promise.withResolvers();
+      const renameRelease = Promise.withResolvers();
+      let renameIntercepted = false;
+      await page.route('**/api/auth/me', async route => {
+        if (renameIntercepted || route.request().method() !== 'PATCH') return route.fallback();
+        renameIntercepted = true;
+        const response = await route.fetch();
+        renameReady.resolve(response.status());
+        await renameRelease.promise;
+        await route.fulfill({ response });
+      });
+      const renameDelivered = page.waitForResponse('**/api/auth/me');
+      await openUserMenu(page);
+      await page.locator('#btn-edit-name').click();
+      await visible(page, '#name-dialog');
+      await page.locator('#name-input').fill('Owner Too Late');
+      await page.locator('#name-save').click();
+      try {
+        assert.equal(await renameReady.promise, 200);
+        await page.locator('#name-cancel').click();
+        await page.locator('#name-dialog').waitFor({state:'hidden'});
+        await openUserMenu(page);
+        await page.locator('#btn-logout').click();
+        await visible(page, '#auth-gate');
+      } finally {
+        renameRelease.resolve();
+      }
+      await (await renameDelivered).finished();
+      await visible(page, '#auth-gate');
+      assert.equal(await page.locator('#app').isVisible(), false);
+      await page.reload();
+      await visible(page, '#auth-gate');
+      assert.equal(await page.evaluate(() => localStorage.getItem('fineleaf_auth')), null);
+    }, {viewport:{width:1440, height:900}});
+    console.log('PASS live passcode owner: an in-flight rename response is discarded after sign-out');
     await checkedPage(async page => {
       const target = new URL(reviewerLink);
       target.searchParams.set('lang', 'en');
@@ -1297,9 +1513,9 @@ try {
       await textIs(page, '#user-mode-badge', 'Passcode');
       assert.equal(await page.locator('#btn-share-links').isVisible(), false);
       assert.equal(await page.locator('#btn-manage-users').isVisible(), false);
-      assert.equal(await page.locator('#btn-edit-name').isVisible(), false);
+      assert.equal(await page.locator('#btn-edit-name').isVisible(), true);
       assert.equal(await page.locator('#btn-logout').isVisible(), true);
-      assert.equal(await page.locator('#user-menu-signout-sep').isVisible(), false);
+      assert.equal(await page.locator('#user-menu-signout-sep').isVisible(), true);
       await closeUserMenu(page);
       const other = page.locator('.comment-card').filter({hasText:'Live footnote selection'});
       await other.waitFor();
@@ -1314,10 +1530,18 @@ try {
       await own.locator('form button[type="submit"]').click();
       await own.locator('[data-reply-edit]').waitFor();
       assert.equal(await own.locator('[data-reply-del]').count(), 1);
+      await openUserMenu(page);
+      await page.locator('#btn-edit-name').click();
+      await visible(page, '#name-dialog');
+      await page.locator('#name-input').fill('Reviewer Renamed');
+      await page.locator('#name-save').click();
+      await page.locator('#name-dialog').waitFor({state:'hidden'});
+      await textIs(page, '#user-name-label', 'Reviewer Renamed');
       await page.reload();
       await readRoleFromMenu(page, 'Reviewer');
       await own.getByText('Reviewer selection', {exact:true}).click();
       await own.locator('[data-act-edit]').waitFor();
+      assert.equal(await own.locator('[data-act-delete]').count(), 1);
       await countIs(page, '[data-accept-source], [data-act-dismiss]', 0);
     });
     console.log('PASS live passcode reviewer: URL cleanup, passcode autofill, same-name isolation, own-note controls and reviewer restrictions');
@@ -1367,17 +1591,19 @@ try {
       await menuBtn.focus();
       await page.keyboard.press('ArrowDown');
       await visible(page, '#user-menu');
+      assert.equal(await page.evaluate(() => document.activeElement?.id), 'btn-edit-name');
+      await page.keyboard.press('ArrowDown');
       assert.equal(await page.evaluate(() => document.activeElement?.id), 'btn-manage-users');
       await page.keyboard.press('ArrowDown');
       assert.equal(await page.evaluate(() => document.activeElement?.id), 'btn-share-links');
       await page.keyboard.press('ArrowDown');
       assert.equal(await page.evaluate(() => document.activeElement?.id), 'btn-logout');
       await page.keyboard.press('ArrowDown');
-      assert.equal(await page.evaluate(() => document.activeElement?.id), 'btn-manage-users');
+      assert.equal(await page.evaluate(() => document.activeElement?.id), 'btn-edit-name');
       await page.keyboard.press('ArrowUp');
       assert.equal(await page.evaluate(() => document.activeElement?.id), 'btn-logout');
       await page.keyboard.press('Home');
-      assert.equal(await page.evaluate(() => document.activeElement?.id), 'btn-manage-users');
+      assert.equal(await page.evaluate(() => document.activeElement?.id), 'btn-edit-name');
       await page.keyboard.press('End');
       assert.equal(await page.evaluate(() => document.activeElement?.id), 'btn-logout');
       await page.keyboard.press('Escape');
@@ -1392,13 +1618,13 @@ try {
 
       await page.keyboard.press('Enter');
       await visible(page, '#user-menu');
-      assert.equal(await page.evaluate(() => document.activeElement?.id), 'btn-manage-users');
+      assert.equal(await page.evaluate(() => document.activeElement?.id), 'btn-edit-name');
       await page.keyboard.press('Escape');
       await menu.waitFor({state:'hidden'});
 
       await page.keyboard.press('Space');
       await visible(page, '#user-menu');
-      assert.equal(await page.evaluate(() => document.activeElement?.id), 'btn-manage-users');
+      assert.equal(await page.evaluate(() => document.activeElement?.id), 'btn-edit-name');
       await page.keyboard.press('Tab');
       await menu.waitFor({state:'hidden'});
       await page.waitForTimeout(30);
@@ -1413,7 +1639,7 @@ try {
       await openUserMenu(page);
       await textIs(page, '#user-role-badge', 'Owner');
       await textIs(page, '#user-mode-badge', 'Accounts');
-      assert.equal(await page.locator('#btn-edit-name').isVisible(), false);
+      assert.equal(await page.locator('#btn-edit-name').isVisible(), true);
       assert.equal(await page.locator('#btn-manage-users').isVisible(), true);
       assert.equal(await page.locator('#btn-share-links').isVisible(), true);
       assert.equal(await page.locator('#btn-logout').isVisible(), true);
@@ -1450,18 +1676,18 @@ try {
       await textIs(page, '#user-mode-badge', 'Accounts');
       assert.equal(await page.locator('#btn-manage-users').isVisible(), false);
       assert.equal(await page.locator('#btn-share-links').isVisible(), false);
-      assert.equal(await page.locator('#btn-edit-name').isVisible(), false);
+      assert.equal(await page.locator('#btn-edit-name').isVisible(), true);
       assert.equal(await page.locator('#btn-logout').isVisible(), true);
-      assert.equal(await page.locator('#user-menu-signout-sep').isVisible(), false);
+      assert.equal(await page.locator('#user-menu-signout-sep').isVisible(), true);
       await closeUserMenu(page);
       await countIs(page, '[data-act-edit], [data-act-delete]', 0);
     }, {permissions:['clipboard-read','clipboard-write']});
 
     // Manage Users E2E: create, role change, password reset, revoke sessions, delete, logout race, self reset, ownership transfer
+    const targetPass = randomUUID();
     await checkedPage(async page => {
       const managedPass1 = randomUUID();
       const managedPass2 = randomUUID();
-      const targetPass = randomUUID();
       const ownerNewPass = randomUUID();
 
       await page.goto(origin + '/?lang=en');
@@ -1724,6 +1950,48 @@ try {
       assert.equal(await ownerRow.locator('select.user-role-select').inputValue(), 'author');
     });
     console.log('PASS live accounts: first-user ownership, dropdown ARIA lifecycle, Manage Users CRUD, races, self reset and ownership transfer');
+
+    // Accounts mode Edit name (conflict error + rename persistence) and Owner self-only editing vs Delete moderation
+    await checkedPage(async page => {
+      await page.goto(origin + '/?lang=en');
+      await visible(page, '#auth-identifier');
+      await page.locator('#auth-identifier').fill('target@example.test');
+      await page.locator('#auth-password').fill(targetPass);
+      await page.locator('#auth-submit').click();
+      await visible(page, '#app');
+
+      const otherCard = page.locator('.comment-card').filter({hasText:'Account selection'});
+      await otherCard.locator('.cc-title').click();
+      assert.equal(await otherCard.locator('[data-act-edit]').count(), 0);
+      assert.equal(await otherCard.locator('[data-act-delete]').count(), 1);
+
+      const ownerOwn = await postNote(page, '#paper-body [data-block-id="p-sec-1-2"]', 'Recurrent models', 'Target Owner Note');
+      assert.equal(await ownerOwn.locator('[data-act-edit]').count(), 1);
+      assert.equal(await ownerOwn.locator('[data-act-delete]').count(), 1);
+
+      await openUserMenu(page);
+      await page.locator('#btn-edit-name').click();
+      await visible(page, '#name-dialog');
+      await page.locator('#name-input').fill('First Owner');
+      await page.locator('#name-save').click();
+      await visible(page, '#name-error');
+      await textIs(page, '#name-error', 'That email or username is already in use.');
+      assert.equal(await page.locator('#name-dialog').isVisible(), true);
+      await page.locator('#name-input').fill('Target Renamed');
+      await page.locator('#name-save').click();
+      await page.locator('#name-dialog').waitFor({state:'hidden'});
+      await textIs(page, '#user-name-label', 'Target Renamed');
+
+      await page.reload();
+      await textIs(page, '#user-name-label', 'Target Renamed');
+      await ownerOwn.locator('.cc-title').click();
+      assert.equal(await ownerOwn.locator('[data-act-edit]').count(), 1);
+      assert.equal(await ownerOwn.locator('[data-act-delete]').count(), 1);
+      await otherCard.locator('.cc-title').click();
+      assert.equal(await otherCard.locator('[data-act-edit]').count(), 0);
+      assert.equal(await otherCard.locator('[data-act-delete]').count(), 1);
+    }, {viewport:{width:1440, height:900}, renameConflict:true});
+    console.log('PASS live accounts: Edit name conflict handling/persistence and Owner self-only edit vs delete moderation');
   } finally {
     await new Promise(done => accounts.close(done));
   }
@@ -1770,7 +2038,7 @@ try {
       assert.equal(await page.locator('#btn-share-links').isVisible(), true);
       assert.equal(await page.locator('#btn-logout').isVisible(), true);
       assert.equal(await page.locator('#user-menu-signout-sep').isVisible(), true);
-      assert.equal(await page.locator('#btn-edit-name').isVisible(), false);
+      assert.equal(await page.locator('#btn-edit-name').isVisible(), true);
       assert.equal(await page.locator('#btn-manage-users').isVisible(), false);
       await page.locator('#btn-share-links').click();
       const demoShareDialog = page.getByRole('dialog', {name:'Share Links'});
@@ -1782,13 +2050,33 @@ try {
       await demoShareDialog.getByRole('button', {name:'Close', exact:true}).click();
       assert.equal(await page.evaluate(() => document.activeElement?.id), 'user-menu-btn');
 
-      // Demo collaborator chips show role-labeled tooltips & unified avatar colors
+      // Demo collaborator chips show instant floating hover/focus tooltips & unified avatar colors
       const aliceChip = page.locator('#collaborators .collaborator[data-collaborator-name="Alice"]');
       const bobChip = page.locator('#collaborators .collaborator[data-collaborator-name="Bob"]');
-      assert.equal(await aliceChip.getAttribute('title'), 'Alice (Author)');
+      assert.equal(await aliceChip.getAttribute('title'), null);
+      assert.equal(await bobChip.getAttribute('title'), null);
+      assert.equal(await aliceChip.getAttribute('data-tooltip'), 'Alice (Author)');
       assert.equal(await aliceChip.getAttribute('aria-label'), 'Alice (Author)');
-      assert.equal(await bobChip.getAttribute('title'), 'Bob (Reviewer)');
+      assert.equal(await bobChip.getAttribute('data-tooltip'), 'Bob (Reviewer)');
       assert.equal(await bobChip.getAttribute('aria-label'), 'Bob (Reviewer)');
+
+      await aliceChip.hover();
+      await visible(page, '#avatar-tooltip');
+      await textIs(page, '#avatar-tooltip', 'Alice (Author)');
+      const tipBounds = await page.evaluate(() => {
+        const r = document.getElementById('avatar-tooltip').getBoundingClientRect();
+        return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, vw: window.innerWidth, vh: window.innerHeight };
+      });
+      assert.ok(tipBounds.left >= 7.5 && tipBounds.right <= tipBounds.vw - 7.5 && tipBounds.top >= 0 && tipBounds.bottom <= tipBounds.vh - 7.5,
+        `Tooltip outside viewport: ${JSON.stringify(tipBounds)}`);
+      await page.locator('.paper-title').hover();
+      await page.locator('#avatar-tooltip').waitFor({state:'hidden'});
+
+      await bobChip.focus();
+      await visible(page, '#avatar-tooltip');
+      await textIs(page, '#avatar-tooltip', 'Bob (Reviewer)');
+      await page.keyboard.press('Escape');
+      await page.locator('#avatar-tooltip').waitFor({state:'hidden'});
 
       await checkAvatarParity(
         bobChip,
@@ -1810,14 +2098,47 @@ try {
         const threadCard = page.locator(`.comment-card[data-comment-id="${commentId}"]`);
         await threadCard.locator('.cc-title').click();
         const author = threadCard.locator(`.cc-author-ai[data-provider="${provider}"]`);
-        const icon = author.locator(`.avatar-ai[data-provider="${provider}"] svg`);
-        await icon.first().waitFor();
-        const box = await icon.first().boundingBox();
+        const badge = author.locator(`.avatar-ai[data-provider="${provider}"]`).first();
+        const icon = badge.locator('svg').first();
+        await icon.waitFor();
+        const box = await icon.boundingBox();
         assert.ok(box && box.width > 0 && box.height > 0, `Missing SVG box for ${commentId} (${provider})`);
+        const badgeStyle = await badge.evaluate(el => {
+          const cs = getComputedStyle(el);
+          return { bg: cs.backgroundColor, borderWidth: cs.borderTopWidth, borderColor: cs.borderTopColor };
+        });
+        assert.equal(badgeStyle.bg, 'rgba(0, 0, 0, 0)', `${commentId} (${provider}) expected transparent background, got ${badgeStyle.bg}`);
+        assert.ok(badgeStyle.borderWidth === '0px' || badgeStyle.borderColor === 'rgba(0, 0, 0, 0)',
+          `${commentId} (${provider}) expected borderless/transparent border, got ${JSON.stringify(badgeStyle)}`);
         const names = await author.allInnerTexts();
         assert.ok(names.some(text => text.trim() === expectedAuthor),
           `Expected "${expectedAuthor}" in ${commentId}, got ${JSON.stringify(names)}`);
       }
+
+      // Buttons inherit sans-serif font family from body rather than browser UA default
+      const fontCheck = await page.evaluate(() => {
+        const bodyFont = getComputedStyle(document.body).fontFamily;
+        return {
+          bodyFont,
+          controls: ['#btn-first-pending', '#btn-next-pending', '.mini-btn', '.cc-act-btn'].map(sel => {
+            const el = document.querySelector(sel);
+            return { sel, font: el ? getComputedStyle(el).fontFamily : null };
+          }),
+        };
+      });
+      for (const { sel, font } of fontCheck.controls) {
+        assert.equal(font, fontCheck.bodyFont, `${sel} fontFamily ${font} !== body ${fontCheck.bodyFont}`);
+      }
+
+      // Owner ("You") sees Delete (moderation) but NOT Edit on other human users' messages
+      const bobEqCard = page.locator('.comment-card[data-comment-id="d-eq-1"]');
+      await bobEqCard.locator('.cc-title').click();
+      assert.equal(await bobEqCard.locator('[data-act-edit]').count(), 0);
+      assert.equal(await bobEqCard.locator('[data-act-delete]').count(), 1);
+      const resCard = page.locator('.comment-card[data-comment-id="d-res-1"]');
+      await resCard.locator('.cc-title').click();
+      assert.equal(await resCard.locator('[data-reply-edit]').count(), 0);
+      assert.equal(await resCard.locator('[data-reply-del]').count(), 1);
 
       // Accepted tag is first/left of category tag, Accepted by You, Proposed & equal-width Accept/Undo (EN & ZH)
       async function assertAcceptedTagFirst(expectedLabel) {
@@ -1853,8 +2174,13 @@ try {
         `EN Accept/Undo width mismatch: ${enAcceptBox.width} vs ${enUndoBox.width}`);
 
       await page.locator('#btn-lang').click();
-      assert.equal(await aliceChip.getAttribute('title'), 'Alice（作者）');
-      assert.equal(await bobChip.getAttribute('title'), 'Bob（审阅者）');
+      assert.equal(await aliceChip.getAttribute('data-tooltip'), 'Alice（作者）');
+      assert.equal(await bobChip.getAttribute('data-tooltip'), 'Bob（审阅者）');
+      await aliceChip.hover();
+      await visible(page, '#avatar-tooltip');
+      await textIs(page, '#avatar-tooltip', 'Alice（作者）');
+      await page.locator('.paper-title').hover();
+      await page.locator('#avatar-tooltip').waitFor({state:'hidden'});
       await assertAcceptedTagFirst('已接受');
       assert.match(await page.locator('.comment-card[data-comment-id="d-attn-1"] .cc-meta').innerText(), /由 You 接受/);
       await textIs(page, '.comment-card[data-comment-id="d-eq-1"] .cc-sug-head > span', '修订版');
@@ -1936,6 +2262,8 @@ try {
       await page.waitForFunction(() => !document.querySelector('.comment-card[aria-busy="true"]'));
 
       const postedNote = await postNote(page, plainBlock, plainPhrase, 'Static selection');
+      assert.equal(await postedNote.locator('[data-act-edit]').count(), 1);
+      assert.equal(await postedNote.locator('[data-act-delete]').count(), 1);
       await checkAvatarParity(page.locator('#user-avatar'), postedNote.locator('.cc-head .cc-avatar'), 'Demo You topbar/posted card');
       await openUserMenu(page);
       await checkAvatarParity(page.locator('#user-avatar'), page.locator('#user-menu-avatar'), 'Demo You topbar/menu');
@@ -2001,8 +2329,14 @@ try {
       await textIs(page, '#user-role-badge', 'Reviewer');
       await textIs(page, '#user-mode-badge', 'Passcode');
       assert.equal(await page.locator('#btn-share-links').isVisible(), false);
+      assert.equal(await page.locator('#btn-edit-name').isVisible(), true);
       assert.equal(await page.locator('#btn-flush').isVisible(), false);
-      await closeUserMenu(page);
+      await page.locator('#btn-edit-name').click();
+      await visible(page, '#name-dialog');
+      await page.locator('#name-input').fill('Guest Renamed');
+      await page.locator('#name-save').click();
+      await page.locator('#name-dialog').waitFor({state:'hidden'});
+      await textIs(page, '#user-name-label', 'Guest Renamed');
       const eqThread = page.locator('.comment-card[data-comment-id="d-eq-1"]');
       await eqThread.locator('.cc-title').click();
       await countIs(page, '.comment-card[data-comment-id="d-eq-1"] [data-accept-source], .comment-card[data-comment-id="d-eq-1"] [data-act-dismiss]', 0);
@@ -2125,6 +2459,19 @@ try {
             },
             body: JSON.stringify({ title: 'Cross-reviewer overwrite attempt' }),
           });
+          const ownerLogin = await (await demoFetch('./api/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username: 'Owner Check', passcode: 'demo-owner' }),
+          })).json();
+          const ownerCrossPatch = await demoFetch('./api/comments/d-eq-1', {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${ownerLogin.token}`,
+            },
+            body: JSON.stringify({ title: 'Owner cross-edit attempt' }),
+          });
           return {
             id1: c1?.author?.id || null,
             id2: c2?.author?.id || null,
@@ -2133,6 +2480,8 @@ try {
             unauthCode: (await unauth.json()).code,
             crossStatus: crossPatch.status,
             crossCode: (await crossPatch.json()).code,
+            ownerCrossStatus: ownerCrossPatch.status,
+            ownerCrossCode: (await ownerCrossPatch.json()).code,
           };
         }, demoStorageKey);
         assert.ok(demoCheck.id1 && demoCheck.id2 && demoCheck.id3 &&
@@ -2142,6 +2491,8 @@ try {
         assert.equal(demoCheck.unauthCode, 'ERR_UNAUTHORIZED');
         assert.equal(demoCheck.crossStatus, 403);
         assert.equal(demoCheck.crossCode, 'ERR_FORBIDDEN');
+        assert.equal(demoCheck.ownerCrossStatus, 403);
+        assert.equal(demoCheck.ownerCrossCode, 'ERR_FORBIDDEN');
       } finally {
         await tab3.close().catch(() => {});
         await tab2.close().catch(() => {});
