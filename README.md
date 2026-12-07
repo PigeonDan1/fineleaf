@@ -42,7 +42,7 @@ First run `python3 src/cli/fineleaf.py doctor --json` to detect local tools, the
 1. My paper folder (auto-detect the main .tex, bibliography, .aux, and compiled PDF inside it; only ask about a LaTeX compiler if none is installed)
 2. Hosting target (Local Node, Cloudflare Workers + D1, ChatGPT Sites, or Docker / Cloud Run / VPS)
 3. Auth mode (none, passcode, or accounts)
-4. If LaTeXML-oxide is missing, a simple yes/no confirmation to install it (~22 MB standalone binary, recommended by default)
+4. Whether to install LaTeXML-oxide if missing
 
 Then configure paper.config.json, verify the parsed paper and PDF map, start or deploy the server, push the paper + PDF, and set up .env for ongoing review sync.
 ```
@@ -51,7 +51,7 @@ Then configure paper.config.json, verify the parsed paper and PDF map, start or 
 
 ## 30-Second Quickstart
 
-Requires **Node.js ≥ 24** for the server and **Python ≥ 3.10** for the CLI (`pymupdf` for PDF mapping; [LaTeXML-oxide](https://github.com/dginev/latexml-oxide) is optional but recommended for complex LaTeX).
+Requires **Node.js ≥ 24** for the server and **Python ≥ 3.10** for the CLI (PyMuPDF for PDF mapping; LaTeXML-oxide is optional but recommended for complex LaTeX).
 
 ```bash
 git clone https://github.com/whk-sjtu/fineleaf.git && cd fineleaf

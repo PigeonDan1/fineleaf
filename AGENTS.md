@@ -30,7 +30,7 @@ Then ask one concise confirmation covering any unknowns:
    - `docker` / `cloud-run` / `vps`: Containerized Node 24 server (`docs/deploy/docker-cloud.md`)
 2. **Authentication Tier (`AUTH_MODE`)**:
    - `none`: Solo local use, no login prompt (`AUTH_MODE=none`).
-   - `passcode`: Shared passcode + any display name (`AUTH_MODE=passcode`). Recommended for quick co-author collaboration.
+   - `passcode`: Shared passcode + any display name (`AUTH_MODE=passcode`, recommended by default for team review).
    - `accounts`: Email/username + salted password stored in database, optional invite code (`AUTH_MODE=accounts`). Recommended for long-lived multi-user deployments.
 3. **Paper Folder & Compiler Choice**:
    - Path to the user's paper folder (auto-detect the main `.tex`, optional `.bib`/`.bbl`, `.aux`, and compiled `.pdf` inside it; ask only if ambiguous).
