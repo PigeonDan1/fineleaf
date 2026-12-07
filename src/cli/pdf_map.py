@@ -261,7 +261,7 @@ def table_box(page, caption, drawings, lines, table_html):
     return None
 
 
-def figure_box(page, caption, drawings, lines, block):
+def figure_box(page, caption, drawings, lines, block, artwork_only=False):
     width, height = page.rect.width, page.rect.height
     images = [fitz.Rect(image["bbox"]) for image in page.get_image_info()]
     clips = [d["scissor"] for d in page.get_drawings(extended=True) if d["type"] == "clip"]
@@ -315,10 +315,10 @@ def figure_box(page, caption, drawings, lines, block):
             if any(panel.x0 - 45 < r.x0 and r.x1 < panel.x1 + 45 and
                    0 <= panel.y0 - r.y1 < 17 for panel in chosen):
                 box |= r
-    return box | caption
+    return box if artwork_only else box | caption
 
 
-def locate_float(doc, pages, block, drawings_by_page):
+def locate_float(doc, pages, block, drawings_by_page, *, artwork_only=False):
     kind, number = block["type"], number_key(block.get("number", ""))
     source = normalized_markup(block.get("caption", ""))
     options = []
@@ -342,7 +342,7 @@ def locate_float(doc, pages, block, drawings_by_page):
         if kind == "table":
             box = table_box(page, caption, drawings, lines, block.get("html", ""))
         else:
-            box = figure_box(page, caption, drawings, lines, block)
+            box = figure_box(page, caption, drawings, lines, block, artwork_only)
         if box is not None:
             return line.page, box
     return None
@@ -503,14 +503,17 @@ def build_map(pdf, paper, layout="auto"):
             kind, ident = block["type"], block["id"]
             if kind == "equation":
                 continue
+            algorithm = block.get("role") == "algorithm"
             heading = kind in {"section", "subsection", "subsubsection", "references"}
-            span = locate_text(stream, block_text(block), cursor, heading, strict_heading=kind == "references")
+            span = locate_text(stream, block_text(block), 0 if algorithm else cursor,
+                               heading, strict_heading=kind == "references")
             if span is None:
                 unmatched[ident] = "Could not align text to the PDF"
                 continue
             start, end = span
-            spans[ident] = span
-            cursor = end
+            if not algorithm:
+                spans[ident] = span
+                cursor = end
             mapped[ident] = stream.region(start, end, heading)
         for i, block in enumerate(sequence):
             if block["type"] != "equation":

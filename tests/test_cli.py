@@ -38,12 +38,14 @@ class DoctorTests(unittest.TestCase):
     def test_reports_detected_binaries_as_json(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            for name, version in (("node", "v24.0.0"), ("tectonic", "Tectonic 0.15.0"), ("docker", "Docker 28.0.0")):
+            for name, version in (("node", "v24.0.0"), ("tectonic", "Tectonic 0.15.0"), ("docker", "Docker 28.0.0"),
+                                  ("latexml_oxide", "latexml_oxide 0.8.0")):
                 path = root / name
                 path.write_text(f"#!/bin/sh\necho '{version}'\n", encoding="utf-8")
                 path.chmod(0o755)
             result = subprocess.run([sys.executable, str(CLI), "doctor", "--json"], cwd=root,
-                                    env=dict(os.environ, PATH=temporary), capture_output=True, text=True,
+                                    env=dict(os.environ, PATH=temporary, FINELEAF_LATEXML_BIN=""),
+                                    capture_output=True, text=True,
                                     check=True, timeout=30)
             report = json.loads(result.stdout)
             self.assertEqual(result.stderr, "")
@@ -53,6 +55,9 @@ class DoctorTests(unittest.TestCase):
             self.assertEqual(report["compilers"]["tectonic"]["version"], "Tectonic 0.15.0")
             self.assertIsNone(report["compilers"]["pdflatex"]["path"])
             self.assertEqual(report["docker"]["version"], "Docker 28.0.0")
+            self.assertEqual(report["latexml_oxide"], {"path": str(root / "latexml_oxide"),
+                                                       "version": "latexml_oxide 0.8.0",
+                                                       "recommended_install": None})
             self.assertEqual(report["compilation_options"], [])
 
 
@@ -159,10 +164,10 @@ A complete first paragraph exercises publication through the combined command li
         with urllib.request.urlopen(self.url + "/figures/fixture.svg", timeout=4) as response:
             self.assertEqual(response.headers.get_content_type(), "image/svg+xml")
             self.assertEqual(response.read().decode(), svg)
-        self.run_cli("build", "--pdf", compiled)
+        self.run_cli("build", "--pdf", compiled, "--parser", "builtin")
         mapping = json.loads((self.root / "data/pdf_map.json").read_text())
         self.assertEqual(len(mapping["blocks"]), 2)
-        self.run_cli("push-paper")
+        self.run_cli("push-paper", "--parser", "builtin")
         seed = self.root / "comments.json"
         seed.write_text(json.dumps([{"id": "fixture-comment", "blockId": "p-sec-1-1",
                                      "quote": "A complete first paragraph", "comment": "Consider a revision"}]))

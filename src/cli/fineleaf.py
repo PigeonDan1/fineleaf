@@ -16,16 +16,17 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from latex_parser import add_build_flags, build, load_config, write_json
+import latexml_adapter
+from latex_parser import add_build_flags, build as build_builtin, load_config, write_json
 
 
 ROOT = Path(__file__).resolve().parents[2]
 TEX_COMPILERS = ("latexmk", "pdflatex", "xelatex", "lualatex", "tectonic")
+PARSERS = ("auto", "latexml", "builtin")
 
 
 def detect_environment():
-    def binary(name):
-        path = shutil.which(name)
+    def binary(path):
         version = None
         if path:
             try:
@@ -37,7 +38,7 @@ def detect_environment():
                 pass
         return {"path": path, "version": version}
 
-    node = binary("node")
+    node = binary(shutil.which("node"))
     major = re.match(r"v?(\d+)\.", node["version"] or "")
     node["supported"] = bool(major and int(major[1]) >= 24)
     try:
@@ -45,8 +46,10 @@ def detect_environment():
     except (ImportError, OSError):
         pymupdf = None
 
-    compilers = {name: binary(name) for name in TEX_COMPILERS}
-    docker = binary("docker")
+    compilers = {name: binary(shutil.which(name)) for name in TEX_COMPILERS}
+    docker = binary(shutil.which("docker"))
+    latexml = binary(latexml_adapter.find_binary())
+    latexml["recommended_install"] = None if latexml["path"] else latexml_adapter.install_recommendation()
     options = []
     if not any(compiler["path"] for compiler in compilers.values()):
         options.extend(("Install Tectonic or TinyTeX", "Compile in GitHub Actions with xu-cheng/latex-action",
@@ -60,6 +63,7 @@ def detect_environment():
         "pymupdf": {"available": pymupdf is not None, "version": getattr(pymupdf, "VersionBind", None)},
         "compilers": compilers,
         "docker": docker,
+        "latexml_oxide": latexml,
         "compilation_options": options,
     }
 
@@ -75,6 +79,7 @@ def doctor(environment, as_json):
         return
     print("Fineleaf environment")
     for name, binary in (("Node.js", environment["node"]), ("Python", environment["python"]),
+                         ("LaTeXML-oxide", environment["latexml_oxide"]),
                          *environment["compilers"].items(), ("Docker", environment["docker"])):
         if not binary["path"]:
             print(f"  - {name}: missing")
@@ -82,6 +87,8 @@ def doctor(environment, as_json):
             print(f"  - {name}: {binary['path']} ({binary['version'] or 'version unavailable'})")
         if name == "Node.js" and not binary["supported"]:
             print("    Fineleaf's local server requires Node.js 24 or later.")
+    if command := environment["latexml_oxide"]["recommended_install"]:
+        print(f"  Optional LaTeXML-oxide installation: {command}")
     print(f"  - PyMuPDF: {pymupdf_status(environment)}")
     if environment["compilation_options"]:
         print("Local LaTeX compiler missing. Compilation options:")
@@ -194,7 +201,14 @@ def map_pdf(path, paper, layout):
 
 
 def build_paper(config):
-    paper, warnings = build(config)
+    parser = config.get("parser", "auto")
+    if parser not in PARSERS:
+        raise ValueError("Set parser to auto, latexml or builtin")
+    binary = latexml_adapter.find_binary() if parser != "builtin" else None
+    if parser == "latexml" and not binary:
+        raise ValueError("latexml_oxide was not found. Install it or select --parser builtin.\n"
+                         + latexml_adapter.install_recommendation())
+    paper, warnings = latexml_adapter.build(config, binary) if binary else build_builtin(config)
     for warning in warnings:
         print(warning, file=sys.stderr)
     return paper
@@ -249,6 +263,8 @@ def main():
     push = commands.add_parser("push-paper", help="publish a paper and archive applied threads")
     push.add_argument("--apply", default="", metavar="ID1,ID2")
     push.add_argument("--paper", type=Path, help="publish prebuilt JSON instead of rebuilding")
+    for command in (build_parser, push):
+        command.add_argument("--parser", choices=PARSERS, help="override the manuscript parser")
     pdf = commands.add_parser("push-pdf", help="map and publish a compiled PDF")
     pdf.add_argument("path", nargs="?", type=Path)
     pdf.add_argument("--layout", choices=["auto", "single", "double"], default="auto")
@@ -288,8 +304,12 @@ def main():
         load_env(path)
     override = {key: getattr(args, key, None)
                 for key in ("tex", "bbl", "bib", "aux", "out", "figures_dir", "figure_map", "pdf")}
-    if args.command != "build":
+    if args.command == "push-paper":
+        override = {"parser": args.parser}
+    elif args.command != "build":
         override = {}
+    else:
+        override["parser"] = args.parser
     if args.command in {"build", "push-paper", "push-pdf"}:
         config = load_config(config_path, **override)
     if args.command == "build":

@@ -20,8 +20,9 @@ Before editing infrastructure or deploying, confirm:
    - `none` (local single-user, no login)
    - `passcode` (shared team passcode + any display name)
    - `accounts` (email/username + salted password in DB, optional invite code)
-3. **Source paths & LaTeX compilation**: main `.tex`, optional `.bib` / `.bbl` / `.aux`, compiled `.pdf`. If `doctor` detects no local compiler (`latexmk`/`pdflatex`/`xelatex`/`tectonic`), confirm whether to use Tectonic/TinyTeX, Docker, GitHub Actions (`xu-cheng/latex-action`), or Overleaf Git sync (never send unpublished manuscripts to public remote TeX APIs without consent).
+3. **Paper folder & LaTeX compilation**: ask for the paper folder (auto-detect the main `.tex`, optional `.bib`/`.bbl`/`.aux`, and compiled `.pdf`). If `doctor` detects no local compiler (`latexmk`/`pdflatex`/`xelatex`/`tectonic`), confirm whether to use Tectonic/TinyTeX, Docker, GitHub Actions (`xu-cheng/latex-action`), or Overleaf Git sync (never send unpublished manuscripts to public remote TeX APIs without consent).
 4. **Agent attribution**: preferred `FINELEAF_AGENT_NAME` (e.g., `Claude`, `Codex`, `Gemini`).
+5. **Manuscript parser**: if `doctor` shows `latexml_oxide` is missing, offer a simple yes/no confirmation to install it (~22 MB standalone binary, recommended by default) via the checksum-verified command from `doctor` (or fall back to the built-in parser if declined). Keep `parser` at `auto`.
 
 ## Step 2: Configure & Build Paper Locally
 
@@ -34,7 +35,7 @@ Before editing infrastructure or deploying, confirm:
    ```bash
    python3 src/cli/fineleaf.py build --pdf <MAIN_PDF>
    ```
-   Verify all sections, equations, figures, tables, footnotes, and references parse cleanly without fatal errors. Add project-specific macros to `paper.config.json` under `unwrap_macros` / `drop_macros` if needed.
+   Review the conversion diagnostics and check sections, equations, figures, tables, footnotes, references, and the PDF map. With the built-in parser, configure any paper-specific formatting macros under `unwrap_macros` or `drop_macros`.
 
 ## Step 3: Provision & Deploy Server
 

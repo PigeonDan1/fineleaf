@@ -59,6 +59,20 @@ Unchanged blocks retain exact offsets; moved blocks re-locate via surrounding co
 
 ---
 
+## Choosing a manuscript parser
+
+Run `python3 src/cli/fineleaf.py doctor --json` to find the local LaTeXML-oxide binary and version. If it's missing, the report includes a checksum-verified install command for supported Linux and macOS platforms or links to the release assets. LaTeXML-oxide is an optional local binary, about 22 MB for the Linux download.
+
+Set `parser` in `paper.config.json`. Both `build` and `push-paper` accept a `--parser` override.
+
+| Setting | Behavior |
+|---|---|
+| `auto` | Checks `FINELEAF_LATEXML_BIN`, then `PATH`, then the user's local bin directory. Uses the built-in parser if no executable is found. |
+| `latexml` | Requires LaTeXML-oxide and reports conversion errors. |
+| `builtin` | Uses Fineleaf's Python parser. This also keeps existing block IDs consistent when a new converter is installed. |
+
+LaTeXML-oxide is recommended for manuscripts with custom macros, local styles, theorems, algorithms, or TikZ. Review its diagnostics and the generated page before publishing. If the converter cannot render a figure, supplying the compiled PDF lets Fineleaf try to recover the artwork from the region near its caption. PyMuPDF is required for that recovery and for PDF figure files.
+
 ## 4. Choosing a LaTeX Compiler
 
 Fineleaf leaves `.tex → .pdf` compilation to your preferred workflow instead of bundling a multi-gigabyte TeX distribution. Run `python3 src/cli/fineleaf.py doctor` to see what is already available:

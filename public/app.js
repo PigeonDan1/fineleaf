@@ -656,11 +656,13 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
         const number = b.number ? `<span class="sec-num">${b.number}.</span>` : '';
         bodyParts.push(`<h${level} class="paper-h${level}" id="${b.anchor}" data-block-id="${b.id}">${number}${b.title}</h${level}>`);
       } else if (b.type === 'paragraph') {
-        bodyParts.push(`<p class="paper-p" data-block-id="${b.id}" data-sub="${currentSub}">${b.html}</p>`);
+        const anchor = b.anchor ? ` id="${b.anchor}"` : '';
+        bodyParts.push(`<p class="paper-p"${anchor} data-block-id="${b.id}" data-sub="${currentSub}">${b.html}</p>`);
       } else if (b.type === 'itemize') {
         const lis = b.items.map((it) => `<li>${it}</li>`).join('');
         const tag = b.ordered === true ? 'ol' : 'ul';
-        bodyParts.push(`<${tag} class="paper-list" data-block-id="${b.id}" data-sub="${currentSub}">${lis}</${tag}>`);
+        const anchor = b.anchor ? ` id="${b.anchor}"` : '';
+        bodyParts.push(`<${tag} class="paper-list"${anchor} data-block-id="${b.id}" data-sub="${currentSub}">${lis}</${tag}>`);
       } else if (b.type === 'equation') {
         const idAttr = b.anchor ? `id="${b.anchor}"` : '';
         const numHtml = b.number ? `<span class="paper-eq-num">(${b.number})</span>` : '';
