@@ -15,7 +15,7 @@
   "admin": "管理员",
   "reviewer": "审阅者",
   "demoBadge": "演示",
-  "demoAttribution": "{title}（Vaswani 等，2017） · 修改保存在当前浏览器",
+  "demoAttribution": "{title} · 修改保存在当前浏览器",
   "overview": "← 概览",
   "github": "GitHub",
   "resetDemo": "重置演示",

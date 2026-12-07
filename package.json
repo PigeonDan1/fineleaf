@@ -7,6 +7,7 @@
     "start": "node src/adapters/node.mjs",
     "build:worker": "node src/adapters/build-worker.mjs",
     "build:demo": "python3 demo/build_demo.py",
+    "record:clips": "node demo/record_clips.mjs",
     "test:browser": "node tests/test_browser.mjs",
     "test": "node --test tests/test_server.mjs && python3 -m unittest discover -s tests"
   }

@@ -3,7 +3,7 @@
 ## Brand Identity
 
 - **Name**: **Fineleaf** — *Fine* (precision polishing) + *leaf* (printed manuscript page).
-- **Positioning**: Overleaf writes and compiles. Fineleaf refines — with co-authors and AI agents.
+- **Positioning**: Threaded review for human–agent paper polishing — open-source (MIT) and self-hosted.
 - **Brand Mark (`FineleafMark`)**: A minimal geometric vector emblem combining an angled crisp page corner/leaf split with a cobalt editorial margin line (`#2563EB`) and deep ink serif contour (`#0F172A`). Never reuse third-party AI model logos (e.g., Gemini sparkle) for Fineleaf itself or for generic AI reviewer attribution.
 
 ```svg
@@ -81,10 +81,9 @@ Replace any hardcoded model-specific icon with a neutral slate/indigo `.cc-autho
 
 ## Landing Page (`site/index.html` + `site/landing.css`)
 
-Editorial showcase aesthetic matching the warm parchment + cobalt palette:
-1. Sticky minimalist header: Fineleaf mark + links (`Workflow`, `Deploy`, `Security`, `GitHub`) + primary CTA `Try Live Demo →` (`./demo/`).
-2. **Hero**: Crisp editorial headline ("Overleaf writes & compiles. Fineleaf polishes."), concise value proposition highlighting *Attention Is All You Need* interactive demo, two CTAs (`Launch Live Demo`, `Self-Host in 30s`), and an interactive visual miniature / browser frame preview showing the 4-pane synchronized UI.
-3. **Human ↔ Agent Polishing Loop**: Visual 4-step pipeline (`Pull Threads` → `Revise Local .tex` → `Compile Local PDF` → `Sync & Archive`) explaining why LaTeX compilation intentionally stays local.
-4. **Feature Bento Grid**: 4-pane PDF+Text sync, Threaded Review & Inline KaTeX Preview, Footnote Popover Annotations, 3-Tier Auth & Zero-Dep Self-Hosting, Shareable `?panes=` URLs, Bilingual EN/中文 UI.
-5. **Agent-First One-Prompt Setup**: Copyable prompt snippet any user can paste into Codex, Claude Code, Gemini CLI, or Cursor to deploy Fineleaf on Local Node, Cloudflare Workers + D1, ChatGPT Sites, or Docker / Cloud Run.
-6. **Auth & Hosting Comparison Tables + Footer**: Clear matrix + MIT License link.
+Inspired by `t3.codes` and `orca.dev` precision developer-tool presentation:
+1. **Obsidian Precision Canvas (`#09090B`)**: Deep dark canvas with a subtle `48px × 48px` radially masked architectural grid and soft cobalt ambient glow behind the showcase stage, creating strong contrast against the paper-white Fineleaf app inside the stage bezel.
+2. **Minimal Header**: Fineleaf mark + wordmark (`Fineleaf`), `GitHub` link, and `Live Demo` link.
+3. **Hero**: Tightly tracked H1 (`Threaded review for human–agent paper polishing.`), 1-sentence subtitle folding in open-source (MIT) & self-hosted positioning, stark white primary CTA (`Launch Interactive Demo →` pointing to `./demo/`), and secondary `View on GitHub` link.
+4. **Unified 4-Node Workflow Showcase**: Horizontal clickable 4-step workflow bar (`01 Read & Sync` → `02 Annotate` → `03 Discuss` → `04 Preview`) with live bottom-edge progress indicator, controlling an elevated showcase frame playing real looping MP4 screen recordings captured from `./demo/` with a translucent circular dot cursor + click ripple, paired with one crisp single-line takeaway beneath the stage.
+5. **Slim Footer**: `Fineleaf · MIT License · Interactive Demo · GitHub · Documentation`.

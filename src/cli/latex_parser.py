@@ -215,6 +215,11 @@ def plain(value):
     return html.unescape(re.sub(r"<[^>]+>", "", value))
 
 
+def inline_math(expr):
+    escaped = html.escape(expr, quote=True)
+    return f'<span class="math-inline" data-latex="{escaped}">${escaped}$</span>'
+
+
 def slugify(text):
     ascii_text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().lower()
     return re.sub(r"[^a-z0-9]+", "-", ascii_text).strip("-")
@@ -554,7 +559,7 @@ class Parser:
                 match = re.search(close, source[pos + opening:])
                 if match:
                     start = pos + opening
-                    output.append("$" + html.escape(self.math(source[start:start + match.start()])) + "$")
+                    output.append(inline_math(self.math(source[start:start + match.start()])))
                     pos = start + match.end()
                     continue
             command = COMMAND.match(source, pos)
@@ -610,7 +615,8 @@ class Parser:
                     output.append(f'<sup class="fn-ref" data-fn="{num}" title="Footnote {num}">'
                                   f'<a href="#fn-{num}">{num}</a></sup>')
                 elif name in {"nicefrac", "frac"}:
-                    output.append("$" + html.escape(r"\frac" + "{" + self.math(args[0]) + "}{" + self.math(args[1]) + "}") + "$")
+                    numerator, denominator = (self.math(arg) for arg in args)
+                    output.append(inline_math(rf"\frac{{{numerator}}}{{{denominator}}}"))
                 else:
                     output.append(render(args[-1]) if args else "")
                 continue

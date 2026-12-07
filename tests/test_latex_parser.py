@@ -33,6 +33,39 @@ class ParserTests(unittest.TestCase):
         config = load_config(self.root / "paper.config.json", tex=tex, **values)
         return build(config)
 
+    def test_inline_math_markup_in_prose_tables_captions_and_footnotes(self):
+        paper, warnings = self.build(r"""
+            \documentclass{article}
+            \title{Math fixture}
+            \begin{document}
+            \section{Results}
+            Compare $x<y$ and \(z' > 0\), with \nicefrac{1}{2} and \frac{2}{3}.
+            \footnote{A quoted operator $\text{"A" \& B}$ in a note.}
+
+            \begin{table}
+            \caption{Scores for $a>b$.}
+            \begin{tabular}{ll}
+            Metric & Value \\
+            Ratio & $r<1$ \\
+            \end{tabular}
+            \end{table}
+            \end{document}
+        """)
+        self.assertEqual(warnings, [])
+        paragraph, table = paper["blocks"][1:]
+        cases = (
+            (paragraph["html"], "x&lt;y"),
+            (paragraph["html"], "z&#x27; &gt; 0"),
+            (paragraph["html"], r"\frac{1}{2}"),
+            (paragraph["html"], r"\frac{2}{3}"),
+            (table["caption"], "a&gt;b"),
+            (table["html"], "r&lt;1"),
+            (paper["footnotes"][0]["html"], r"\text{&quot;A&quot; \&amp; B}"),
+        )
+        for markup, escaped in cases:
+            with self.subTest(expr=escaped):
+                self.assertIn(f'<span class="math-inline" data-latex="{escaped}">${escaped}$</span>', markup)
+
     def test_ieee_macros_rich_text_and_nested_inputs(self):
         self.write("parts/one.tex", r"""
             \section{Introduction}\label{sec:intro}

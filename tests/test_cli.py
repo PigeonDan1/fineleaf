@@ -20,6 +20,42 @@ CLI = ROOT / "src/cli/fineleaf.py"
 NODE = shutil.which("node")
 
 
+class DoctorTests(unittest.TestCase):
+    def test_reports_missing_compiler_and_an_unsupported_node(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            node = root / "node"
+            node.write_text("#!/bin/sh\necho v23.10.0\n", encoding="utf-8")
+            node.chmod(0o755)
+            env = dict(os.environ, PATH=temporary)
+            result = subprocess.run([sys.executable, str(CLI), "doctor"], cwd=root, env=env,
+                                    capture_output=True, text=True, check=True, timeout=30)
+            for expected in ("Fineleaf environment", "v23.10.0", "Node.js 24 or later", "Python", "PyMuPDF",
+                             "latexmk: missing", "Tectonic or TinyTeX", "xu-cheng/latex-action", "Overleaf Git sync"):
+                self.assertIn(expected, result.stdout)
+            self.assertFalse((root / ".env").exists())
+
+    def test_reports_detected_binaries_as_json(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name, version in (("node", "v24.0.0"), ("tectonic", "Tectonic 0.15.0"), ("docker", "Docker 28.0.0")):
+                path = root / name
+                path.write_text(f"#!/bin/sh\necho '{version}'\n", encoding="utf-8")
+                path.chmod(0o755)
+            result = subprocess.run([sys.executable, str(CLI), "doctor", "--json"], cwd=root,
+                                    env=dict(os.environ, PATH=temporary), capture_output=True, text=True,
+                                    check=True, timeout=30)
+            report = json.loads(result.stdout)
+            self.assertEqual(result.stderr, "")
+            self.assertEqual(report["node"], {"path": str(root / "node"), "version": "v24.0.0", "supported": True})
+            self.assertEqual(report["python"]["path"], sys.executable)
+            self.assertEqual(report["pymupdf"]["available"], pymupdf is not None)
+            self.assertEqual(report["compilers"]["tectonic"]["version"], "Tectonic 0.15.0")
+            self.assertIsNone(report["compilers"]["pdflatex"]["path"])
+            self.assertEqual(report["docker"]["version"], "Docker 28.0.0")
+            self.assertEqual(report["compilation_options"], [])
+
+
 @unittest.skipUnless(NODE, "Node is required")
 class CLITests(unittest.TestCase):
     def setUp(self):
@@ -81,7 +117,9 @@ A complete first paragraph exercises publication through the combined command li
             return json.load(response)
 
     def test_init_build_and_repeated_init_preserve_local_config(self):
-        self.run_cli("init", "--tex", self.tex)
+        init = self.run_cli("init", "--tex", self.tex)
+        self.assertIn("LaTeX:", init.stdout)
+        self.assertIn("PyMuPDF:", init.stdout)
         env = self.root / ".env"
         config = self.root / "paper.config.json"
         original = env.read_text()

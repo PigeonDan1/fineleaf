@@ -7,7 +7,10 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
+import shutil
+import subprocess
 import sys
 import urllib.error
 import urllib.parse
@@ -17,6 +20,73 @@ from latex_parser import add_build_flags, build, load_config, write_json
 
 
 ROOT = Path(__file__).resolve().parents[2]
+TEX_COMPILERS = ("latexmk", "pdflatex", "xelatex", "lualatex", "tectonic")
+
+
+def detect_environment():
+    def binary(name):
+        path = shutil.which(name)
+        version = None
+        if path:
+            try:
+                result = subprocess.run([path, "--version"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                        text=True, errors="replace", timeout=3)
+                if result.returncode == 0:
+                    version = next((line.strip() for line in result.stdout.splitlines() if line.strip()), None)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        return {"path": path, "version": version}
+
+    node = binary("node")
+    major = re.match(r"v?(\d+)\.", node["version"] or "")
+    node["supported"] = bool(major and int(major[1]) >= 24)
+    try:
+        import pymupdf
+    except (ImportError, OSError):
+        pymupdf = None
+
+    compilers = {name: binary(name) for name in TEX_COMPILERS}
+    docker = binary("docker")
+    options = []
+    if not any(compiler["path"] for compiler in compilers.values()):
+        options.extend(("Install Tectonic or TinyTeX", "Compile in GitHub Actions with xu-cheng/latex-action",
+                        "Compile through Overleaf Git sync"))
+        if docker["path"]:
+            options.append("Compile in Docker with texlive/texlive")
+
+    return {
+        "node": node,
+        "python": {"path": sys.executable, "version": sys.version.split()[0]},
+        "pymupdf": {"available": pymupdf is not None, "version": getattr(pymupdf, "VersionBind", None)},
+        "compilers": compilers,
+        "docker": docker,
+        "compilation_options": options,
+    }
+
+
+def pymupdf_status(environment):
+    pymupdf = environment["pymupdf"]
+    return f"available ({pymupdf['version'] or 'unknown version'})" if pymupdf["available"] else "install PyMuPDF for PDF mapping"
+
+
+def doctor(environment, as_json):
+    if as_json:
+        print(json.dumps(environment, indent=2))
+        return
+    print("Fineleaf environment")
+    for name, binary in (("Node.js", environment["node"]), ("Python", environment["python"]),
+                         *environment["compilers"].items(), ("Docker", environment["docker"])):
+        if not binary["path"]:
+            print(f"  - {name}: missing")
+        else:
+            print(f"  - {name}: {binary['path']} ({binary['version'] or 'version unavailable'})")
+        if name == "Node.js" and not binary["supported"]:
+            print("    Fineleaf's local server requires Node.js 24 or later.")
+    print(f"  - PyMuPDF: {pymupdf_status(environment)}")
+    if environment["compilation_options"]:
+        print("Local LaTeX compiler missing. Compilation options:")
+        for option in environment["compilation_options"]:
+            print(f"  - {option}")
 
 
 def read_json(path):
@@ -164,6 +234,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, help="paper config (default: ./paper.config.json)")
     commands = parser.add_subparsers(dest="command", required=True)
+    doctor_parser = commands.add_parser("doctor", help="check local runtimes and compilation tools")
+    doctor_parser.add_argument("--json", action="store_true", help="output machine-readable environment details")
     init_parser = commands.add_parser("init", help="create a local config and .env")
     init_parser.add_argument("--config", type=Path, default=argparse.SUPPRESS)
     init_parser.add_argument("--tex", type=Path)
@@ -201,9 +273,16 @@ def main():
     commands.add_parser("db-import", help="restore a portable review database snapshot").add_argument("file", type=Path)
 
     args = parser.parse_args()
+    if args.command == "doctor":
+        doctor(detect_environment(), args.json)
+        return
     config_path = (args.config or Path("paper.config.json")).expanduser().resolve()
     if args.command == "init":
         init(config_path, args.tex, args.pdf)
+        environment = detect_environment()
+        compilers = ", ".join(name for name, tool in environment["compilers"].items() if tool["path"])
+        tex_status = compilers or "install Tectonic or TinyTeX, or run doctor for other options"
+        print(f"LaTeX: {tex_status}. PyMuPDF: {pymupdf_status(environment)}.")
         return
     for path in dict.fromkeys((config_path.parent / ".env", Path.cwd() / ".env")):
         load_env(path)

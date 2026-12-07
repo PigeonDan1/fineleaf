@@ -17,5 +17,6 @@ __pycache__/
 node_modules/
 .DS_Store
 site/demo/
+site/media/
 paper_build/
 *.log

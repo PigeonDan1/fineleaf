@@ -1,38 +1,13 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { readFile, readdir } from 'node:fs/promises';
-import { createServer } from 'node:http';
-import { homedir } from 'node:os';
-import { join, resolve, sep } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { mkdir, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { startServer } from '../src/adapters/node.mjs';
-import { contentType } from '../src/adapters/mime.mjs';
+import { launchChromium, serveSite, site, sitePrefix } from '../demo/browser.mjs';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-const site = join(root, 'site');
 const demoPath = join(site, 'demo');
-
-async function loadPlaywright() {
-  const explicit = process.env.PLAYWRIGHT_MODULE;
-  if (explicit) return import(pathToFileURL(resolve(explicit)).href);
-  try {
-    return await import('playwright');
-  } catch (error) {
-    if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error;
-  }
-  const cache = join(homedir(), '.npm', '_npx');
-  const folders = await readdir(cache).catch(() => []);
-  for (const folder of folders) {
-    const module = join(cache, folder, 'node_modules', 'playwright', 'index.mjs');
-    if (existsSync(module)) {
-      const playwright = await import(pathToFileURL(module).href);
-      if (existsSync(playwright.chromium.executablePath())) return playwright;
-    }
-  }
-  throw Error('Install Playwright and its Chromium browser, or set PLAYWRIGHT_MODULE to a Playwright entry point.');
-}
 
 if (!existsSync(join(demoPath, 'paper.pdf'))) throw Error('Run npm run build:demo before the browser tests.');
 const readDemo = name => readFile(join(demoPath, name));
@@ -40,8 +15,7 @@ const [paper, map, pdf, seed] = await Promise.all([
   readDemo('paper_data.json').then(JSON.parse), readDemo('pdf_map.json').then(JSON.parse),
   readDemo('paper.pdf'), readDemo('demo_threads.json').then(JSON.parse),
 ]);
-const { chromium } = await loadPlaywright();
-const browser = await chromium.launch({executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE});
+const browser = await launchChromium();
 const syncKey = randomUUID(), passcode = randomUUID(), inviteCode = randomUUID(), password = randomUUID();
 
 function address(server) {
@@ -71,27 +45,6 @@ async function upload(origin) {
   const paperHash = response.headers.get('X-Paper-Hash');
   assert.ok(paperHash);
   await post('/api/sync/pdf', {paperHash, map, pdf:pdf.toString('base64')});
-}
-
-async function staticSite() {
-  const server = createServer(async (request, response) => {
-    try {
-      const prefix = '/fineleaf/';
-      const url = new URL(request.url, 'http://localhost');
-      assert.ok(url.pathname.startsWith(prefix));
-      const relative = decodeURIComponent(url.pathname.slice(prefix.length));
-      const path = resolve(site, relative + (url.pathname.endsWith('/') ? 'index.html' : ''));
-      assert.ok(path.startsWith(site + sep));
-      const bytes = await readFile(path);
-      response.writeHead(200, {'Content-Type':contentType(path)});
-      response.end(bytes);
-    } catch {
-      response.writeHead(404).end();
-    }
-  });
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  return server;
 }
 
 async function checkedPage(run, options = {}) {
@@ -144,6 +97,108 @@ async function textIs(page, selector, expected) {
 async function countIs(page, selector, expected) {
   await page.waitForFunction(([selector, expected]) => document.querySelectorAll(selector).length === expected,
     [selector, expected]);
+}
+
+async function checkMath(page) {
+  const math = await page.evaluate(() => {
+    const body = document.querySelector('#paper-body');
+    const footnotes = document.querySelector('#paper-footnotes');
+    const unrendered = [...document.querySelectorAll('.math-inline, .paper-eq-body')]
+      .filter(node => node.dataset.rendered !== '1' || !node.querySelector('.katex'))
+      .map(node => node.dataset.latex);
+    const rawDelimiters = [body, footnotes].flatMap(root => {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      const raw = [];
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        if (!node.parentElement.closest('.katex, [hidden]') && node.data.includes('$')) raw.push(node.data);
+      }
+      return raw;
+    });
+    return {
+      body: body.querySelectorAll('.math-inline').length,
+      footnotes: footnotes.querySelectorAll('.math-inline').length,
+      display: body.querySelectorAll('.paper-eq-body').length,
+      errors: [...document.querySelectorAll('.katex-error')].map(node => node.title || node.textContent),
+      unrendered, rawDelimiters,
+    };
+  });
+  assert.ok(math.body > 40, `Body inline math count: ${math.body}`);
+  assert.ok(math.footnotes >= 2, `Footnote inline math count: ${math.footnotes}`);
+  assert.ok(math.display > 0);
+  assert.deepEqual(math.errors, []);
+  assert.deepEqual(math.unrendered, []);
+  assert.deepEqual(math.rawDelimiters, []);
+  console.log(`PASS KaTeX: ${math.body} body and ${math.footnotes} footnote inline formulas, ${math.display} display formulas, 0 errors or raw delimiters`);
+}
+
+async function checkLanding(start) {
+  const workflowMedia = /^step-[1-4]\.(mp4|png)$/;
+  const mediaExists = file => existsSync(join(site, 'media', file));
+  let verified = 0;
+  let played = 0;
+  await checkedPage(async page => {
+    const playsH264 = await page.evaluate(() => document.createElement('video')
+      .canPlayType('video/mp4; codecs="avc1.640028"') !== '');
+    // The assets are optional in a fresh checkout. Some Chromium builds omit H.264.
+    await page.route(start + 'media/*', route => {
+      const file = new URL(route.request().url()).pathname.split('/').pop();
+      return workflowMedia.test(file) && (!mediaExists(file) || (!playsH264 && file.endsWith('.mp4')))
+        ? route.fulfill({status: 204}) : route.continue();
+    });
+    await page.goto(start);
+    await noOverflow(page);
+    await visible(page, 'a[href="./demo/"]');
+    for (const step of await page.locator('[data-video][data-poster]').all()) {
+      await step.click();
+      const video = await step.getAttribute('data-video');
+      const poster = await step.getAttribute('data-poster');
+      const file = video.split('/').pop();
+      if (mediaExists(file)) {
+        const url = new URL(video, start).href;
+        if (playsH264) {
+          await page.waitForFunction(url => {
+            const player = document.querySelector('video');
+            return player.currentSrc === url && player.readyState >= HTMLMediaElement.HAVE_ENOUGH_DATA &&
+              player.loop && !player.paused;
+          }, url);
+          played++;
+        } else {
+          const response = await page.request.get(url, {headers: {Range: 'bytes=0-15'}});
+          assert.equal(response.status(), 206);
+          assert.equal(response.headers()['content-type'], 'video/mp4');
+          assert.equal((await response.body()).subarray(4, 8).toString(), 'ftyp');
+        }
+        verified++;
+      }
+      if (mediaExists(poster.split('/').pop())) {
+        await page.waitForFunction(async url => {
+          const image = new Image();
+          image.src = url;
+          await image.decode();
+          return image.naturalWidth > 0;
+        }, new URL(poster, start).href);
+      }
+    }
+  }, {viewport:{width:1440, height:900}});
+  console.log(`PASS static landing: 0 console errors or HTTP 404s, ${verified} workflow videos served, ${played} played`);
+}
+
+async function captureMath(url, directory) {
+  await mkdir(directory, {recursive: true});
+  await checkedPage(async page => {
+    await page.goto(url);
+    await page.locator('#toc-nav a[href="#subsubsec-3.2.1"]').click();
+    await visible(page, '#eq-1 .katex');
+    await visible(page, '.pdf-page:has(canvas) .pdf-highlight[data-block-id="eq-1"]');
+    await page.evaluate(() => document.fonts.ready);
+    await page.screenshot({path: join(directory, 'demo-math-check.png')});
+    await page.locator('#table-1').evaluate(table => table.scrollIntoView({block: 'start'}));
+    await visible(page, '#table-1 td .katex');
+    await visible(page, '.pdf-page:has(canvas) .pdf-highlight[data-block-id="table-1"]');
+    await page.screenshot({path: join(directory, 'demo-table-math-check.png')});
+  }, {viewport:{width:1600, height:960}});
+  console.log(`Saved math verification screenshots in ${directory}`);
 }
 
 async function noOverflow(page, selectors = []) {
@@ -281,6 +336,7 @@ try {
       await visible(page, '#paper-popover');
       await postNote(page, '#paper-popover .entry-text', 'To illustrate why', 'Live footnote selection');
       await visible(page, '#paper-popover .ann-mark');
+      await page.waitForLoadState('networkidle');
       await page.reload();
       await visible(page, '#app');
       await page.getByText('Live footnote selection', {exact:true}).waitFor();
@@ -324,13 +380,12 @@ try {
     await new Promise(done => accounts.close(done));
   }
 
-  const server = await staticSite();
+  const server = await serveSite();
   try {
-    const start = address(server) + '/fineleaf/';
+    const start = address(server) + sitePrefix;
+    if (existsSync(join(site, 'index.html'))) await checkLanding(start);
     await checkedPage(async page => {
-      await page.goto(start);
-      await noOverflow(page);
-      await page.getByRole('link', {name:/Try Live Demo/}).click();
+      await page.goto(start + 'demo/');
       assert.equal(new URL(page.url()).pathname, '/fineleaf/demo/');
       for (const selector of panes) await visible(page, selector);
       await visible(page, '#pdf-pages canvas');
@@ -344,6 +399,7 @@ try {
           !document.querySelector(`#paper-sheet [data-comment-id="${CSS.escape(comment.id)}"]`)).map(comment => comment.id);
       });
       assert.deepEqual(anchored, []);
+      await checkMath(page);
       await page.locator('.comment-card[data-comment-id="d-fn-1"] .cc-title').click();
       await visible(page, '#paper-popover [data-comment-id="d-fn-1"].is-active');
       await page.keyboard.press('Escape');
@@ -382,6 +438,8 @@ try {
       await noOverflow(page, workspace);
     }, {viewport:{width:1440, height:900}, permissions:['clipboard-read','clipboard-write'], locale:'zh-CN'});
     console.log('PASS static /fineleaf/demo/ 1440×900: 4 panes, canvas and highlights, 7 anchored threads, 2 accepted previews, footnote, persistence, export, reset');
+
+    if (process.env.FINELEAF_VERIFY_DIR) await captureMath(start + 'demo/', process.env.FINELEAF_VERIFY_DIR);
 
     for (const [width, height] of [[1280,800], [1024,768], [390,844]]) {
       await checkedPage(async page => {

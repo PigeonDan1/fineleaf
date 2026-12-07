@@ -1,20 +1,27 @@
-# AGENTS.md — Fineleaf Agent Deployment & Review Protocol
+# Fineleaf Agent Deployment & Review Protocol
 
-This guide instructs AI coding agents (Codex, Claude Code, Gemini CLI, Cursor, etc.) on how to deploy **Fineleaf** for a user's paper and participate in ongoing human–agent paper polishing loops.
+This guide instructs AI coding agents (Codex, Claude Code, Gemini CLI, Cursor, etc.) on how to clone/inspect **Fineleaf**, deploy it for a user's paper, and participate in ongoing human–agent paper polishing loops.
 
 ---
 
 ## Core Boundaries (Do Not Violate)
 
-1. **LaTeX stays local**: NEVER attempt to add online TeX compilation or a web `.tex` editor unless explicitly asked to extend the project. Edit `.tex` locally, compile PDF locally (`pdflatex` / `xelatex` / `latexmk`), then sync artifacts to Fineleaf.
+1. **No online TeX compilation inside Fineleaf**: Fineleaf does not include a web `.tex` editor or TeX server. Edit `.tex` locally (or via the user's git-backed workflow), compile PDF using the user's chosen LaTeX toolchain, then sync artifacts to Fineleaf.
 2. **Zero secrets in tracked files**: NEVER commit `.env`, passcodes, `SYNC_API_KEY`, bearer tokens, or private user databases. Keep secrets in `.env` (already gitignored) or cloud secret stores (`wrangler secret put`, Cloud Run Secret Manager).
 3. **Traceable updates**: When applying accepted suggestions to `.tex`, always pass `--apply <comma-separated-ids>` during `push-paper` so applied threads archive cleanly with an audit entry.
+4. **Never leak unpublished drafts to public TeX APIs**: Do not send a user's private manuscript to third-party public HTTP LaTeX endpoints (such as `texlive.net`) without explicit user consent. Prefer existing local compilers, Tectonic/TinyTeX, Docker, Overleaf Git sync, or private GitHub Actions (`xu-cheng/latex-action`).
 
 ---
 
-## Part 1: Interactive Deployment Interview
+## Part 1: Environment Detection & Interactive Deployment Interview
 
-When a user asks you to set up or deploy Fineleaf for their paper, inspect their workspace first, then ask one concise confirmation covering any unknowns:
+First ensure Fineleaf is cloned locally (`git clone https://github.com/whk-sjtu/fineleaf.git` if not already present) and inspect available tooling:
+
+```bash
+python3 src/cli/fineleaf.py doctor --json
+```
+
+Then ask one concise confirmation covering any unknowns:
 
 1. **Hosting Target**:
    - `local`: Local Node 24 server with built-in `node:sqlite` (`docs/deploy/local.md`)
@@ -25,10 +32,11 @@ When a user asks you to set up or deploy Fineleaf for their paper, inspect their
    - `none`: Solo local use, no login prompt (`AUTH_MODE=none`).
    - `passcode`: Shared passcode + any display name (`AUTH_MODE=passcode`). Recommended for quick co-author collaboration.
    - `accounts`: Email/username + salted password stored in database, optional invite code (`AUTH_MODE=accounts`). Recommended for long-lived multi-user deployments.
-3. **Paper Source Paths**:
+3. **Paper Source Paths & Compiler Choice**:
    - Path to main `.tex` file (e.g., `paper/main.tex`)
    - Optional `.bib` or `.bbl` file and compiled `.aux` file (e.g., `outputs/main.aux`)
    - Optional compiled `.pdf` path (e.g., `outputs/main.pdf`)
+   - If `doctor` reports no local TeX compiler: confirm whether the user wants to install lightweight **Tectonic** / **TinyTeX**, use **Docker (`texlive/texlive`)**, or compile via **GitHub Actions (`xu-cheng/latex-action`)** / **Overleaf Git sync**.
 4. **Sync Identity**:
    - Agent display name for `FINELEAF_AGENT_NAME` (e.g., `"Codex"`, `"Claude"`, `"Gemini"`).
 

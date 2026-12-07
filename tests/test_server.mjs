@@ -5,7 +5,12 @@ import test from 'node:test';
 import { openDatabase } from '../src/adapters/sqlite.mjs';
 import { createApp } from '../src/core/app.mjs';
 import { sha256 } from '../src/core/http.mjs';
-import { paperBlocks } from '../src/core/paper.mjs';
+import { paperBlocks, plain } from '../src/core/paper.mjs';
+
+test('inline math markup preserves source text for anchors', () => {
+  assert.equal(plain('For <span class="math-inline" data-latex="x&#x27; &lt; y">$x&#x27; &lt; y$</span>.'),
+    "For $x' < y$.");
+});
 
 const paper = {
   title: 'A Review Fixture', authors: 'R. Example', affiliation: '', slug: 'review-fixture',

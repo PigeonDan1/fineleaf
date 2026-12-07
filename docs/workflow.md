@@ -40,7 +40,8 @@ Each annotation in Fineleaf is a self-contained revision thread anchored to an e
 # 1. Fetch latest review state & threads
 python3 src/cli/fineleaf.py pull
 
-# 2. Edit your local .tex files for accepted threads, then compile PDF locally
+# 2. Edit your local .tex files for accepted threads, then compile PDF
+# (Use your installed TeX compiler, Tectonic, Docker, Overleaf Git sync, or GitHub Actions)
 latexmk -pdf main.tex
 
 # 3. Rebuild semantic paper_data.json, archive applied threads, and sync
@@ -55,3 +56,16 @@ python3 src/cli/fineleaf.py reply c-105 \
 ```
 
 Unchanged blocks retain exact offsets; moved blocks re-locate via surrounding context (`prefix`/`suffix`); genuinely rewritten open targets are surfaced cleanly as **Source changed** (`orphaned`) so nothing silently misaligns.
+
+---
+
+## 4. Choosing a LaTeX Compiler
+
+Fineleaf leaves `.tex → .pdf` compilation to your preferred workflow instead of bundling a multi-gigabyte TeX distribution. Run `python3 src/cli/fineleaf.py doctor` to see what is already available:
+
+| Option | Footprint | Best For | Notes |
+|---|---|---|---|
+| **Existing Local TeX** (`latexmk`, `pdflatex`, `xelatex`, `lualatex`) | Already installed | Repos with an existing local TeX setup | Fastest local rebuild loop. |
+| **Lightweight Local Engine** ([Tectonic](https://tectonic-typesetting.github.io/) / [TinyTeX](https://yihui.org/tinytex/)) | ~15–100 MB | Fresh machines without full TeX Live | Tectonic downloads packages automatically on first compile. |
+| **Git-Backed CI / Overleaf** (`xu-cheng/latex-action` on GitHub Actions, Overleaf Git Sync, or `texlive/texlive` Docker) | 0 local TeX | Teams keeping TeX off local machines | Keeps private manuscripts inside your own repository/containers. |
+| **Public Remote TeX APIs** (e.g., `texlive.net`) | 0 local TeX | Public snippet experiments only | **Privacy caution**: sends source files to third-party public servers; avoid for unpublished papers. |

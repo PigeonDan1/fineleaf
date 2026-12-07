@@ -7,7 +7,12 @@ description: Deploy Fineleaf collaborative paper review for a user's LaTeX proje
 
 Use this skill when a user wants to set up **Fineleaf** for an academic paper or synchronize review threads with local LaTeX edits.
 
-## Step 1: Gather Minimal User Preferences
+## Step 1: Clone & Detect Environment
+
+If Fineleaf is not already present, clone `https://github.com/whk-sjtu/fineleaf.git` first, then run:
+```bash
+python3 src/cli/fineleaf.py doctor --json
+```
 
 Before editing infrastructure or deploying, confirm:
 1. **Deployment platform**: `local` (Node 24 + `node:sqlite`), `cloudflare` (Workers + D1), `chatgpt-sites`, or `docker` / `cloud-run` / `vps`.
@@ -15,7 +20,7 @@ Before editing infrastructure or deploying, confirm:
    - `none` (local single-user, no login)
    - `passcode` (shared team passcode + any display name)
    - `accounts` (email/username + salted password in DB, optional invite code)
-3. **Source paths**: main `.tex`, optional `.bib` / `.bbl` / `.aux`, and compiled `.pdf`.
+3. **Source paths & LaTeX compilation**: main `.tex`, optional `.bib` / `.bbl` / `.aux`, compiled `.pdf`. If `doctor` detects no local compiler (`latexmk`/`pdflatex`/`xelatex`/`tectonic`), confirm whether to use Tectonic/TinyTeX, Docker, GitHub Actions (`xu-cheng/latex-action`), or Overleaf Git sync (never send unpublished manuscripts to public remote TeX APIs without consent).
 4. **Agent attribution**: preferred `FINELEAF_AGENT_NAME` (e.g., `Claude`, `Codex`, `Gemini`).
 
 ## Step 2: Configure & Build Paper Locally
