@@ -151,12 +151,16 @@ class WatchUnitTests(unittest.TestCase):
     def test_safe_summary_redacts_local_paths_while_keeping_urls(self):
         workspace = Path("/home/example/paper workspace")
         quoted_target = workspace / "Private Drafts" / "main.tex"
+        spaced_file = workspace / "Private Drafts" / "final copy.tex"
         summary = (
-            f'Updated "{quoted_target}", {quoted_target}, /home/example/private-paper/main.tex, '
+            f'Updated "{quoted_target}", {spaced_file}, /home/example/private-paper/main.tex, '
             r'~/drafts/intro.tex, C:\Users\alice\paper\main.tex, C:/Users/alice/paper/main.tex, '
             r'\\fileserver\share\paper.pdf, and file:///srv/paper/ms.pdf. '
             "Keep https://example.com/review?next=/docs/guide, "
+            "https://example.com/review?a=1;b=2&next=/docs/guide, "
             "https://example.com/share#code=secret-token, and 3/4. "
+            f"Updated {workspace / 'a.tex'} and main.tex. "
+            f"Checked {workspace / 'drafts'} and main.tex. "
             f"Moved {workspace / 'a.tex'} and/or {workspace / 'b.tex'}."
         )
         cleaned = watch.safe_summary(summary, (workspace,))
@@ -164,7 +168,10 @@ class WatchUnitTests(unittest.TestCase):
             cleaned,
             'Updated "[redacted]", [redacted], [redacted], [redacted], [redacted], [redacted], '
             "[redacted], and [redacted]. Keep https://example.com/review?next=/docs/guide, "
+            "https://example.com/review?a=1;b=2&next=/docs/guide, "
             "https://example.com/share#code=[redacted], and 3/4. "
+            "Updated [redacted] and main.tex. "
+            "Checked [redacted] and main.tex. "
             "Moved [redacted] and/or [redacted].",
         )
 
@@ -664,9 +671,10 @@ A complete first paragraph exercises publication through the combined command li
         config = spaced / "paper.config.json"
         config.write_text(json.dumps({"tex": "fixture.tex"}), encoding="utf-8")
         quoted = spaced / "Private Drafts" / "main.tex"
+        spaced_file = spaced / "Private Drafts" / "final copy.tex"
         self.env["FAKE_SUMMARY"] = (
-            f'Updated "{quoted}", /home/example/private-paper/main.tex, C:/Users/alice/paper/main.tex, '
-            "and https://example.com/review?next=/docs/guide."
+            f'Updated "{quoted}", {spaced_file}, /home/example/private-paper/main.tex, '
+            "C:/Users/alice/paper/main.tex, and https://example.com/review?a=1;b=2&next=/docs/guide."
         )
         flush = self.queue_flush("Redact local paths")
         self.run_cli("watch", "--once", "--config", config)
@@ -674,7 +682,8 @@ A complete first paragraph exercises publication through the combined command li
         self.assertEqual((last["id"], last["status"]), (flush["id"], "completed"))
         self.assertEqual(
             last["summary"],
-            'Updated "[redacted]", [redacted], [redacted], and https://example.com/review?next=/docs/guide.',
+            'Updated "[redacted]", [redacted], [redacted], [redacted], and '
+            "https://example.com/review?a=1;b=2&next=/docs/guide.",
         )
         memory_dir = watch.watch_directory(config.resolve(), self.url)
         memory = (memory_dir / "watch_memory.md").read_text(encoding="utf-8")

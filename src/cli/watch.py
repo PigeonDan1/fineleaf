@@ -34,6 +34,7 @@ MAX_EVENT_CHARS = 256 * 1024
 MAX_RESULT_CHARS = 1024 * 1024
 SECRET_KEYS = {"SYNC_API_KEY", "FINELEAF_TOKEN", "AUTH_TOKEN_SECRET"}
 PATH_END = r"(?:[^\s\"'`<>|;,)\].]|\.(?=\S))"
+URL_CHAR = r"(?:[^\s\"'`<>|)\];,.]|[;,.](?=\S))"
 LOCAL_PATH_PATTERNS = (
     rf"file://{PATH_END}+",
     rf"\\\\{PATH_END}+[\\/]{PATH_END}+",
@@ -41,7 +42,12 @@ LOCAL_PATH_PATTERNS = (
     rf"(?<![A-Za-z0-9_./:-])~(?:[\\/]{PATH_END}+)+/?",
     rf"(?<![A-Za-z0-9_./:-])/(?:[A-Za-z0-9._@-]+/)+(?:[A-Za-z0-9._@-]*[A-Za-z0-9_@-])/?",
 )
-URL_PATTERN = rf"https?://{PATH_END}+"
+URL_PATTERN = rf"https?://{URL_CHAR}+"
+SPACE_SKIP = r"(?!and\b|or\b|to\b|from\b|in\b|on\b|with\b|for\b|at\b|by\b|and/or\b|to/from\b)"
+SPACED_FILENAME = (
+    rf"{SPACE_SKIP}[A-Za-z0-9_@-]+(?: +{SPACE_SKIP}[A-Za-z0-9_@-]+){{0,3}}"
+    rf" +{SPACE_SKIP}[A-Za-z0-9._@-]*[A-Za-z0-9_-]\.[A-Za-z0-9]{{1,12}}"
+)
 QUOTED_PATH = re.compile(
     r"^(?:file://[^\r\n]+|\\\\[^\r\n]+|[A-Za-z]:[\\/][^\r\n]+|~[\\/][^\r\n]+|/(?:[^/\\\r\n]+/)+[^/\\\r\n]+/?)$"
 )
@@ -259,8 +265,7 @@ def safe_summary(value, roots=()):
     if root_alt:
         inner_parts.append(
             rf"(?P<root>(?<![A-Za-z0-9_./:-])(?:{root_alt})"
-            rf"(?:(?:[\\/]{PATH_END}+)+(?:\s+(?!and/or\b|to/from\b)[A-Za-z0-9._@-]+)*[\\/]{PATH_END}+)*"
-            rf"(?:[\\/]{PATH_END}+)*/?)"
+            rf"(?:[\\/](?:{SPACED_FILENAME}|{PATH_END}+(?:\s+{SPACE_SKIP}[A-Za-z0-9._@-]+(?=[\\/]))*))*)"
         )
     inner_parts.append(f"(?P<path>{'|'.join(LOCAL_PATH_PATTERNS)})")
     inner_parts.append(r"(?P<code>#code=[^\s\"'`<>|;,)\]]+)")
