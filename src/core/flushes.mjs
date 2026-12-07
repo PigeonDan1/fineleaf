@@ -202,10 +202,10 @@ async function claim(db, user, attempt) {
       WHERE id=(SELECT id FROM review_flushes WHERE status='queued' LIMIT 1) AND status='queued'
       RETURNING *`).bind(user.username, now),
     // Replay a claim if the watcher lost the response after the database committed it.
-    ...(attempt ? [db.prepare(`SELECT f.* FROM review_flushes f WHERE f.status='running' AND f.claimed_by=?
+    ...(attempt ? [db.prepare(`SELECT f.* FROM review_flushes f WHERE f.status='running'
       AND EXISTS (SELECT 1 FROM review_audit WHERE entry->>'$.action'='claim_flush'
         AND entry->>'$.flushId'=f.id AND entry->>'$.ts'=f.claimed_at AND entry->>'$.attempt'=?)
-      LIMIT 1`).bind(user.username, attempt)] : []),
+      LIMIT 1`).bind(attempt)] : []),
   ]);
   return json({ok: true, flush: flushView(result.results[0] ?? prior?.results[0], true)});
 }

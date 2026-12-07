@@ -675,8 +675,9 @@ test('Retrying a lost claim response returns the same running flush without anot
   const first = await expect(await sync(claim, { body: { attempt } }));
   assert.equal(first.flush.id, flush.id);
   assert.deepEqual(await expect(await sync(claim, { body: { attempt } })), first);
+  assert.deepEqual(await expect(await sync(claim, { headers: { 'X-Sync-Actor': 'Renamed Agent' }, body: { attempt } })), first);
+  assert.deepEqual(await expect(await call(claim, { token, body: { attempt } })), first);
   assert.equal((await expect(await sync(claim, { body: { attempt: crypto.randomUUID() } }))).flush, null);
-  assert.equal((await expect(await call(claim, { token, body: { attempt } }))).flush, null);
   assert.equal((await expect(await sync('/api/history'))).entries.filter(e => e.action === 'claim_flush').length, 1);
 });
 

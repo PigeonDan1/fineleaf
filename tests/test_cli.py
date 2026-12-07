@@ -46,7 +46,8 @@ if name in {"codex", "claude"}:
     prompt = sys.stdin.read()
 else:
     prompt = prompt_file.read_text(encoding="utf-8")
-event = {"args": args, "prompt": prompt}
+resuming = (name == "codex" and args[:2] == ["exec", "resume"]) or (name == "claude" and "--resume" in args)
+event = {"args": args, "prompt": prompt, "resumed": resuming}
 if prompt_file:
     event["prompt_mode"] = stat.S_IMODE(prompt_file.stat().st_mode)
 events = Path(os.environ["FAKE_WATCH_EVENTS"])
@@ -56,7 +57,6 @@ with events.open("a") as file:
 release = os.environ.get("FAKE_WATCH_RELEASE")
 while release and not Path(release).exists():
     time.sleep(0.02)
-resuming = "resume" in args[:1] or "--resume" in args
 if resuming and os.environ.get("FAKE_EXPIRED"):
     if name == "codex":
         print("Error: thread/resume: thread/resume failed: no rollout found for thread id " + args[2] +
@@ -70,8 +70,11 @@ if os.environ.get("FAKE_SIDE_EFFECT"):
     print(json.dumps({"type":"turn.started"}))
     # Even a diagnostic about the same session must not cause a replay after work starts.
     if resuming:
-        print("Error: thread/resume: thread/resume failed: no rollout found for thread id " + args[2] +
-              " (code -32600)", file=sys.stderr)
+        diagnostic = ("Error: thread/resume: thread/resume failed: no rollout found for thread id " + args[2] +
+                      " (code -32600)")
+        print(diagnostic, file=sys.stderr)
+        if os.environ.get("FAKE_DIAGNOSTIC"):
+            Path(os.environ["FAKE_DIAGNOSTIC"]).write_text(diagnostic + "\n", encoding="utf-8")
     sys.exit(7)
 if os.environ.get("FAKE_FAILURE"):
     print(os.environ["SYNC_API_KEY"], file=sys.stderr)
@@ -525,6 +528,7 @@ A complete first paragraph exercises publication through the combined command li
                 self.assertEqual(json.loads(pending.read_text()), {"attempt": attempts[0]})
                 self.assertEqual(self.read_api("/api/state")["activeFlush"]["status"], "running")
                 self.assertFalse(self.events_path.exists())
+                self.env["FINELEAF_AGENT_NAME"] = "Renamed Agent"
                 self.run_cli("watch", "--once")
                 self.assertEqual(attempts, [attempts[0], attempts[0]])
                 self.assertFalse(pending.exists())
@@ -586,12 +590,24 @@ A complete first paragraph exercises publication through the combined command li
         self.queue_flush("Start a Codex session")
         self.run_cli("watch", "--once")
         side_effect = self.root / "reply log.txt"
+        diagnostic = self.root / "resume_diagnostic.txt"
         self.env["FAKE_SIDE_EFFECT"] = str(side_effect)
+        self.env["FAKE_DIAGNOSTIC"] = str(diagnostic)
         self.queue_flush("Post a reply")
         self.run_cli("watch", "--once")
-        self.assertEqual(len(self.runner_events()), 2)
+        events = self.runner_events()
+        self.assertEqual(len(events), 2)
+        self.assertTrue(events[1]["resumed"])
+        self.assertEqual(events[1]["args"][:3], ["exec", "resume", "codex-session-1"])
+        self.assertIn("no rollout found for thread id codex-session-1", diagnostic.read_text(encoding="utf-8"))
         self.assertEqual(side_effect.read_text().splitlines(), ["Sent one reply"])
         self.assertEqual(self.read_api("/api/state")["lastFlush"]["status"], "failed")
+
+    def test_gitignore_covers_root_and_nested_watcher_directories(self):
+        for candidate in ("data/watch/hash/watch_memory.md", "examples/paper/data/watch/hash/watch_memory.md"):
+            with self.subTest(candidate=candidate):
+                result = subprocess.run(["git", "check-ignore", "--no-index", "--quiet", candidate], cwd=ROOT)
+                self.assertEqual(result.returncode, 0, candidate)
 
     def test_watch_requires_a_terminal_event_from_native_runners(self):
         self.start_watcher_workspace("codex")
