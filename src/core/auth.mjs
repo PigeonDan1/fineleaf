@@ -1,9 +1,12 @@
 import { decode64, encode64, encoder, fail, sha256 } from './http.mjs';
-import { identity, isRole, roles, shareCodePrefix, shareRoles } from './roles.mjs';
+import { formatShareFragment, identity, isRole, roles, shareRoles } from './roles.mjs';
+import { snapshotEpoch } from './store.mjs';
 
 const ttl = 30 * 86400;
 const iterations = 100_000;
-const publicColumns = 'id,email,username,role,token_version,created_at';
+const userFields = ['id', 'email', 'username', 'role', 'token_version', 'created_at'];
+const publicColumns = userFields.join(',');
+const authColumns = `${publicColumns},password_hash,${snapshotEpoch} AS epoch`;
 const text = value => typeof value === 'string' ? value.trim() : '';
 const ownerExists = "EXISTS (SELECT 1 FROM review_users WHERE role='owner')";
 const random = size => crypto.getRandomValues(new Uint8Array(size));
@@ -12,6 +15,24 @@ const fromBearer64 = value => decode64(value.replaceAll('-', '+').replaceAll('_'
 const nameOk = name => name.length >= 2 && name.length <= 40 && !/[\p{Cc}]/u.test(name);
 const emailOk = email => email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 const passwordOk = password => typeof password === 'string' && password.length >= 8 && password.length <= 1024;
+
+const roleCheck = `,roleTEXTNOTNULLDEFAULT'reviewer'CHECK(roleIN(${roles.map(role => "'" + role + "'").join(',')})),`;
+const ownerIndex = "CREATEUNIQUEINDEXreview_users_single_ownerONreview_users(role)WHERErole='owner'";
+const unsupportedSchema = () => fail('ERR_SCHEMA_UNSUPPORTED', 'Initialize a database with the current Fineleaf schema', 503);
+
+export async function requireUserSchema(db) {
+  const { results } = await db.prepare(`SELECT name, sql FROM sqlite_master WHERE tbl_name='review_users'
+    AND name IN ('review_users', 'review_users_single_owner')`).all();
+  const definitions = new Map(results.map(({ name, sql }) => [name, sql?.replace(/\s+/g, '')]));
+  if (!definitions.get('review_users')?.includes(roleCheck) ||
+      definitions.get('review_users_single_owner') !== ownerIndex) unsupportedSchema();
+  const columns = await db.prepare('PRAGMA table_info(review_users)').all();
+  const columnNames = new Set(columns.results.map(({ name }) => name));
+  if (![...userFields, 'password_hash'].every(name => columnNames.has(name))) unsupportedSchema();
+  const invalid = await db.prepare(`SELECT 1 FROM review_users
+    WHERE role IS NULL OR role NOT IN (${roles.map(() => '?').join(',')}) LIMIT 1`).bind(...roles).first();
+  if (invalid) unsupportedSchema();
+}
 
 export function settings(env) {
   const authMode = env.AUTH_MODE || 'passcode';
@@ -38,7 +59,7 @@ export function shareLinks({ authMode, allowSignup, codes }) {
   const links = shareRoles.flatMap(role => {
     const code = codes.get(role);
     return code && (authMode === 'passcode' || allowSignup) ?
-      [{ role, fragment: shareCodePrefix + encodeURIComponent(code) }] : [];
+      [{ role, fragment: formatShareFragment(code) }] : [];
   });
   return { ok: true, links };
 }
@@ -90,12 +111,19 @@ async function signingKey(env) {
   return crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
 }
 
-async function tokenResult(env, authMode, user) {
+async function passcodeVersion(key, role, code) {
+  const signature = await crypto.subtle.sign('HMAC', key, encoder.encode(`fineleaf-passcode-v1:${role}:${code}`));
+  return bearer64(new Uint8Array(signature).subarray(0, 16));
+}
+
+async function tokenResult(env, { authMode, codes }, user) {
+  const key = await signingKey(env);
   const payload = { u: user.username, role: user.role, mode: authMode, aid: user.actorId,
     exp: Math.floor(Date.now() / 1000) + ttl };
-  if (authMode === 'accounts') payload.tv = user.token_version;
+  if (authMode === 'accounts') Object.assign(payload, { tv: user.token_version, ep: user.epoch });
+  if (authMode === 'passcode') payload.pv = await passcodeVersion(key, user.role, codes.get(user.role));
   const encoded = bearer64(encoder.encode(JSON.stringify(payload)));
-  const signature = await crypto.subtle.sign('HMAC', await signingKey(env), encoder.encode(encoded));
+  const signature = await crypto.subtle.sign('HMAC', key, encoder.encode(encoded));
   return {
     ok: true, token: encoded + '.' + bearer64(new Uint8Array(signature)), tokenType: 'Bearer',
     ...identity(user), authMode,
@@ -103,7 +131,7 @@ async function tokenResult(env, authMode, user) {
   };
 }
 
-export async function authenticate(request, env, authMode) {
+export async function authenticate(request, env, { authMode, codes }) {
   const key = request.headers.get('X-Sync-Key'), actor = text(request.headers.get('X-Sync-Actor')).slice(0, 40);
   if (env.SYNC_API_KEY && await constantEqual(key, env.SYNC_API_KEY)) {
     const username = actor || 'Fineleaf Sync';
@@ -118,31 +146,41 @@ export async function authenticate(request, env, authMode) {
     signature = fromBearer64(parts[1]);
     payload = JSON.parse(new TextDecoder().decode(fromBearer64(parts[0])));
   } catch { return null; }
-  if (!await crypto.subtle.verify('HMAC', await signingKey(env), signature, encoder.encode(parts[0])) ||
+  const signing = await signingKey(env);
+  if (!await crypto.subtle.verify('HMAC', signing, signature, encoder.encode(parts[0])) ||
       payload?.mode !== authMode || !Number.isSafeInteger(payload.exp) || payload.exp <= Date.now() / 1000 ||
       typeof payload.u !== 'string' || !isRole(payload.role) || !payload.aid || typeof payload.aid !== 'string') return null;
-  if (authMode !== 'accounts') return { username: payload.u, role: payload.role, actorId: payload.aid };
-  if (!Number.isSafeInteger(payload.tv)) return null;
-  const row = await env.DB.prepare('SELECT id,username,role,token_version FROM review_users WHERE id=?').bind(payload.aid).first();
-  return row?.token_version === payload.tv && row.role === payload.role ? accountActor(row) : null;
+  if (authMode === 'accounts') {
+    if (!Number.isSafeInteger(payload.tv) || typeof payload.ep !== 'string' || !payload.ep) return null;
+    const row = await env.DB.prepare(`SELECT id,username,role,token_version,${snapshotEpoch} AS epoch
+      FROM review_users WHERE id=?`).bind(payload.aid).first();
+    return row?.token_version === payload.tv && row.role === payload.role &&
+      row.epoch === payload.ep ? accountActor(row) : null;
+  }
+  if (authMode === 'passcode') {
+    const code = codes.get(payload.role);
+    if (!code || !await constantEqual(payload.pv, await passcodeVersion(signing, payload.role, code))) return null;
+  }
+  return { username: payload.u, role: payload.role, actorId: payload.aid };
 }
 
 const accountActor = user => ({ ...user, actorId: user.id });
 
-export async function login(env, { authMode, allowSignup, codes, defaultUser }, body, action, request) {
+export async function login(env, config, body, action, request) {
+  const { authMode, allowSignup, codes, defaultUser } = config;
   if (action === 'register') {
     if (authMode !== 'accounts') fail('ERR_AUTH_MODE', 'Account registration is unavailable', 404);
     if (!allowSignup) fail('ERR_SIGNUP_DISABLED', 'Account registration is disabled', 403);
     const role = codes.size ? await roleForCode(codes, body.inviteCode) : 'reviewer';
     if (!role) fail('ERR_INVITE_CODE', 'The invite code is incorrect', 403);
-    return tokenResult(env, authMode, accountActor(await createUser(env.DB, body, { register: true, role })));
+    return tokenResult(env, config, accountActor(await createUser(env.DB, body, { register: true, role })));
   }
   if (authMode === 'none') {
     const username = text(body.username).slice(0, 40) || defaultUser;
     if (/[\p{Cc}]/u.test(username)) fail('ERR_USERNAME', 'Invalid display name');
-    const session = await authenticate(request, env, authMode);
+    const session = await authenticate(request, env, config);
     const actorId = session && !session.sync ? session.actorId : crypto.randomUUID();
-    return tokenResult(env, authMode, { username, role: 'owner', actorId });
+    return tokenResult(env, config, { username, role: 'owner', actorId });
   }
   if (action === 'guest') fail('ERR_AUTH_MODE', 'Guest access is unavailable', 404);
   if (authMode === 'passcode') {
@@ -150,16 +188,17 @@ export async function login(env, { authMode, allowSignup, codes, defaultUser }, 
     if (!username || /[\p{Cc}]/u.test(username)) fail('ERR_USERNAME', 'Enter a display name');
     const role = await roleForCode(codes, body.passcode);
     if (!role) fail('ERR_PASSCODE', 'The passcode is incorrect', 401);
-    return tokenResult(env, authMode, { username, role, actorId: crypto.randomUUID() });
+    return tokenResult(env, config, { username, role, actorId: crypto.randomUUID() });
   }
   const identifier = text(body.identifier);
   const folded = identifier.toLowerCase();
-  const candidates = (await env.DB.prepare(`SELECT * FROM review_users
+  const candidates = (await env.DB.prepare(`SELECT ${authColumns} FROM review_users
     WHERE email=? COLLATE NOCASE OR username=? COLLATE NOCASE
     ORDER BY email=? COLLATE NOCASE DESC LIMIT 2`).bind(folded, identifier, folded).all()).results;
   // SQLite's NOCASE index folds ASCII. Display names can contain other scripts.
   if (identifier && (!candidates.length || /[^\x00-\x7f]/.test(identifier))) {
-    const unicode = await env.DB.prepare('SELECT * FROM review_users WHERE length(username) != length(CAST(username AS BLOB))').all();
+    const unicode = await env.DB.prepare(`SELECT ${authColumns} FROM review_users
+      WHERE length(username) != length(CAST(username AS BLOB))`).all();
     for (const user of unicode.results) {
       if (user.username.toLowerCase() === folded && !candidates.some(candidate => candidate.id === user.id)) {
         candidates.push(user);
@@ -170,7 +209,7 @@ export async function login(env, { authMode, allowSignup, codes, defaultUser }, 
     if (passwordOk(body.password)) await derive(body.password, new Uint8Array(16));
   } else {
     for (const user of candidates) {
-      if (await verifyPassword(body.password, user.password_hash)) return tokenResult(env, authMode, accountActor(user));
+      if (await verifyPassword(body.password, user.password_hash)) return tokenResult(env, config, accountActor(user));
     }
   }
   fail('ERR_CREDENTIALS', 'The username, email, or password is incorrect', 401);
@@ -209,8 +248,8 @@ async function createUser(db, body, { register = false, role = 'reviewer' }) {
   try {
     if (register) {
       return await db.prepare(`INSERT INTO review_users (id,email,username,password_hash,role,created_at)
-        VALUES(?,?,?,?,CASE WHEN ${ownerExists} THEN ? ELSE 'owner' END,?)
-        RETURNING ${publicColumns}`).bind(id, email, username, hash, role, now).first();
+        VALUES(?,?,?,?,CASE WHEN NOT EXISTS (SELECT 1 FROM review_users) THEN 'owner' ELSE ? END,?)
+        RETURNING ${publicColumns},${snapshotEpoch} AS epoch`).bind(id, email, username, hash, role, now).first();
     }
     return await db.prepare(`INSERT INTO review_users (id,email,username,password_hash,role,created_at)
       SELECT ?,?,?,?,?,? WHERE ?<>'owner' OR NOT ${ownerExists} RETURNING ${publicColumns}`)

@@ -3,16 +3,15 @@ import { reviewLayout } from './layout.mjs';
 import { pdfViewer } from './pdf-view.mjs';
 import { domProjection, domRange, locate, selectionAnchor } from './anchors.mjs';
 import { paperNavigation } from './paper-links.mjs';
-import { canEditEntry, canManageWorkspace, canResolveThreads, shareCodePrefix } from './core/roles.mjs';
+import { canEditEntry, canManageWorkspace, canResolveThreads, parseShareFragment } from './core/roles.mjs';
 import { applyTranslations, bindTranslation, currentLanguage, errorMessage, initializeLanguage, t, toggleLanguage } from './i18n.mjs';
 (() => {
   'use strict';
 
   const STORAGE_KEY = 'fineleaf_auth';
   function takeShareCode() {
-    if (!location.hash.startsWith(shareCodePrefix)) return null;
-    const code = new URLSearchParams(location.hash.slice(1)).get('code');
-    history.replaceState(null, '', location.pathname + location.search);
+    const code = parseShareFragment(location.hash);
+    if (code !== null) history.replaceState(null, '', location.pathname + location.search);
     return code;
   }
   let shareCode = takeShareCode();
@@ -237,6 +236,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
 
   window.addEventListener('hashchange', () => {
     const code = takeShareCode();
+    if (code === null && !appEl.hidden) jumpToPaperAnchor();
     if (!code || auth) return;
     shareCode = code;
     if (!config) return;
@@ -300,9 +300,11 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
   shareDialog.addEventListener('close', () => shareList.replaceChildren());
   $('btn-share-links').addEventListener('click', async event => {
     const button = event.currentTarget;
+    const session = auth;
     button.disabled = true;
     try {
       const { links } = await api('./api/admin/share-links');
+      if (auth !== session) return;
       if (!links.length) {
         const message = document.createElement('p');
         const key = config.authMode === 'accounts' ? 'shareNoInvites' :
@@ -332,7 +334,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
       }
       shareDialog.showModal();
     } catch (error) {
-      toast(error.code || 'ERR_INTERNAL');
+      if (auth === session) toast(error.code || 'ERR_INTERNAL');
     } finally {
       button.disabled = false;
     }
@@ -385,6 +387,13 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     $('auth-paper-sub').title = title;
   }
 
+  function jumpToPaperAnchor() {
+    const target = $(location.hash.slice(1));
+    if (!target?.closest('#paper-sheet')) return;
+    if (paperStage.hidden) layout.set('text', true);
+    navigation.jump(target);
+  }
+
   async function enterWorkspace() {
     const [paper, state] = await Promise.all([api('./api/paper'), api('./api/state')]);
     syncIdentity(state);
@@ -403,6 +412,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     renderPaper();
     initializeAnnotations();
     layout.apply();
+    jumpToPaperAnchor();
     startPolling();
   }
 

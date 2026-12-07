@@ -26,6 +26,12 @@ function clearAcceptance(comment, status) {
   Object.assign(comment, { status, acceptedSource: null, acceptedBy: null, acceptedAt: null });
 }
 
+export function invalidateAcceptance(comment, source, previous, current) {
+  if (comment.acceptedSource !== source) return;
+  const suggestion = current?.trim();
+  if (!suggestion || previous?.trim() !== suggestion) clearAcceptance(comment, 'open');
+}
+
 function content(text, suggestion) {
   if (!text && !suggestion) fail('ERR_EMPTY_COMMENT', 'Enter a comment or a suggestion');
 }
@@ -101,8 +107,8 @@ export function mutate({ method, pathname, body, user, state }) {
         }
       } else if (!edits.length) {
         fail('ERR_NO_CHANGES', 'No comment changes were supplied');
-      } else if (target.acceptedSource === 'root' && target.suggestion !== previousSuggestion) {
-        clearAcceptance(target, 'open');
+      } else {
+        invalidateAcceptance(target, 'root', previousSuggestion, target.suggestion);
       }
       target.updatedAt = ts;
       return result(action, target, { comment: target }, { sourceLabel, acceptedSource: target.acceptedSource, prevSource });
@@ -129,17 +135,16 @@ export function mutate({ method, pathname, body, user, state }) {
     if (method === 'PATCH') {
       requireEdit(user, reply);
       const text = string(body.text ?? reply.text).trim(), suggestion = string(body.suggestion ?? reply.suggestion).trim();
-      const invalidatesAcceptance = target.acceptedSource === replyId && suggestion !== reply.suggestion;
       content(text, suggestion);
+      invalidateAcceptance(target, replyId, reply.suggestion, suggestion);
       Object.assign(reply, { text, suggestion, updatedAt: ts, editedBy: user.username });
-      if (invalidatesAcceptance) clearAcceptance(target, 'open');
       target.updatedAt = ts;
       return result('edit_reply', target, { reply, comment: target }, { replyId, text: (text || suggestion).slice(0, 140) });
     }
     if (method === 'DELETE') {
       requireEdit(user, reply);
       target.replies.splice(index, 1);
-      if (target.acceptedSource === replyId) clearAcceptance(target, 'open');
+      invalidateAcceptance(target, replyId, reply.suggestion);
       target.updatedAt = ts;
       return result('delete_reply', target, { comment: target }, { replyId });
     }

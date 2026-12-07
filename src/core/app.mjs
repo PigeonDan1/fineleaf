@@ -1,4 +1,4 @@
-import { adminUsers, authenticate, login, publicSettings, settings, shareLinks } from './auth.mjs';
+import { adminUsers, authenticate, login, publicSettings, requireUserSchema, settings, shareLinks } from './auth.mjs';
 import { InputError, fail, json, readBody, sha256 } from './http.mjs';
 import { mutate } from './mutate.mjs';
 import { emptyPaper, paperBlocks } from './paper.mjs';
@@ -49,6 +49,7 @@ export function createApp({ seedPaper, seedComments = [], staticAsset = () => nu
       return await staticAsset(pathname, request, env) ?? new Response('Not found', { status: 404 });
     }
     const db = env.DB;
+    await requireUserSchema(db);
     await initialize(db, seedPaper, seedComments);
     if (method === 'GET' && pathname === '/api/health') {
       const counts = await db.prepare(`SELECT COUNT(*) AS comments, COUNT(*) FILTER (
@@ -69,7 +70,7 @@ export function createApp({ seedPaper, seedComments = [], staticAsset = () => nu
       return json(await login(env, config, body, action, request), action === 'register' ? 201 : 200);
     }
 
-    const user = await authenticate(request, env, config.authMode);
+    const user = await authenticate(request, env, config);
     if (!user) fail('ERR_UNAUTHORIZED', 'Sign in to continue', 401);
     if (/^\/api\/(admin|db|sync)\//.test(pathname) && !canManageWorkspace(user.role)) {
       fail('ERR_FORBIDDEN', 'Workspace owner access is required', 403);

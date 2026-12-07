@@ -2,6 +2,8 @@
 
 Set `AUTH_MODE` in `.env` for Node or Docker, or in your Worker configuration.
 
+If Fineleaf reports `ERR_SCHEMA_UNSUPPORTED`, initialize a fresh SQLite or D1 database with the current schema. For a pre-RBAC deployment, use the new database for setup and import a snapshot that already uses the current three-role format.
+
 ## Workspace roles
 
 | Role | Permissions |
@@ -22,15 +24,17 @@ Set `AUTH_MODE=none` to open a local workspace as Owner. Set `AUTH_DEFAULT_USER`
 
 Set `AUTH_MODE=passcode` and configure `AUTH_PASSCODE_OWNER`, `AUTH_PASSCODE_AUTHOR`, and `AUTH_PASSCODE_REVIEWER` for the roles you intend to use. Each configured passcode must be distinct, and at least one role must have a passcode. `fineleaf.py init` generates all three.
 
-The passcode determines the role. Fineleaf creates a separate actor ID each time someone signs in, even when two people enter the same display name. Keep the browser session active to retain editing access to your earlier messages.
+The passcode determines the role. Fineleaf creates a separate actor ID each time someone signs in, even when two people enter the same display name. Rotating or removing a passcode revokes existing sessions for that role. Keep the browser session active to retain editing access to your earlier messages.
 
 ### Accounts mode
 
-Set `AUTH_MODE=accounts` for persistent accounts. The first signup creates the Owner when the workspace has no owner. You can also provision that account with the CLI before opening signup.
+Set `AUTH_MODE=accounts` for persistent accounts. The first signup creates the Owner only when the account table is empty. To provision accounts through the CLI, create the Owner first.
 
 If you set `AUTH_INVITE_AUTHOR` or `AUTH_INVITE_REVIEWER`, signup requires a matching invite code. Configure distinct values when you enable both roles. After the owner is established, the code assigns the corresponding role. With open signup and no invite codes, new accounts receive Reviewer. Set `AUTH_ALLOW_SIGNUP=false` to provision accounts through the CLI.
 
 Passwords use salted PBKDF2-SHA256. An account keeps the same actor ID across sign-ins. Password changes, role changes, and ownership transfer revoke affected sessions. Each workspace can have one account owner. Transfer ownership before removing that account or assigning it a different role.
+
+Importing a snapshot revokes all account sessions. After a restore, sign in again with the credentials in the restored database.
 
 ```bash
 python3 src/cli/fineleaf.py user add --username editor --email editor@example.org --role owner

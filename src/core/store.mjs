@@ -3,7 +3,7 @@ import { decode64, encode64, fail, sha256, unhex } from './http.mjs';
 import { pdfStatements, checkMap } from './pdf.mjs';
 import { isRole } from './roles.mjs';
 
-const epoch = "(SELECT value FROM review_config WHERE name='snapshot_epoch')";
+export const snapshotEpoch = "(SELECT value FROM review_config WHERE name='snapshot_epoch')";
 const jsonValue = value => JSON.stringify(value);
 const sqliteFold = text => text.replace(/[A-Z]/g, letter => letter.toLowerCase());
 const optionalStrings = (object, keys) => keys.every(key => object[key] == null || typeof object[key] === 'string');
@@ -36,7 +36,7 @@ export async function initialize(db, seedPaper, seedComments = []) {
 
 export async function readState(db, includePaper = false) {
   const [meta, roots, replies] = await db.batch([
-    db.prepare(`SELECT version, ${epoch} AS epoch, hash AS paperHash ${includePaper ? ',document' : ''}
+    db.prepare(`SELECT version, ${snapshotEpoch} AS epoch, hash AS paperHash ${includePaper ? ',document' : ''}
       FROM review_revision LEFT JOIN review_paper USING(id) WHERE review_revision.id=1`),
     db.prepare('SELECT payload FROM review_comments WHERE archived=0 ORDER BY rowid'),
     db.prepare(`SELECT r.comment_id,r.payload FROM review_replies r JOIN review_comments c
@@ -50,7 +50,7 @@ export async function readState(db, includePaper = false) {
 
 // Read the revision and one active thread from the same SQLite snapshot.
 export async function readThread(db, id) {
-  const row = await db.prepare(`SELECT v.version, ${epoch} AS epoch, c.payload,
+  const row = await db.prepare(`SELECT v.version, ${snapshotEpoch} AS epoch, c.payload,
       (SELECT json_group_array(json(payload)) FROM (
         SELECT payload FROM review_replies WHERE comment_id=c.id ORDER BY rowid
       )) AS replies
@@ -96,7 +96,7 @@ export async function commit(db, state, statements, entries) {
   // A stale writer violates the named CHECK, rolling back its entire D1 batch.
   try {
     await db.batch([
-      db.prepare(`UPDATE review_revision SET version=CASE WHEN version=? AND ${epoch}=? THEN version+1 ELSE -1 END WHERE id=1`).bind(state.version, state.epoch),
+      db.prepare(`UPDATE review_revision SET version=CASE WHEN version=? AND ${snapshotEpoch}=? THEN version+1 ELSE -1 END WHERE id=1`).bind(state.version, state.epoch),
       ...statements,
       db.prepare('INSERT INTO review_audit(entry) SELECT value FROM json_each(?)').bind(JSON.stringify(entries)),
     ]);

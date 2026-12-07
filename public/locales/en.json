@@ -171,6 +171,7 @@
   "ERR_OVERLAP": "A note already covers this selection.",
   "ERR_PAPER": "The paper data is invalid.",
   "ERR_AUTH_CONFIG": "There’s a problem with the sign-in settings. Contact the workspace owner.",
+  "ERR_SCHEMA_UNSUPPORTED": "This workspace needs a database initialized with the current Fineleaf schema. Contact the workspace owner.",
   "ERR_AUTH_MODE": "This sign-in option is unavailable.",
   "ERR_SIGNUP_DISABLED": "Account registration is disabled.",
   "ERR_INVITE_CODE": "The invite code is incorrect.",

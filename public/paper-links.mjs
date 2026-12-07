@@ -300,5 +300,5 @@ export function paperNavigation({body, footnotes, references, popover, highlight
     show(a, true);
     revealActiveMark();
   }
-  return {prepare, close, refreshFootnote, pinFootnote, showPinned, alignAfterScroll, schedulePosition};
+  return {prepare, close, refreshFootnote, pinFootnote, showPinned, jump, alignAfterScroll, schedulePosition};
 }

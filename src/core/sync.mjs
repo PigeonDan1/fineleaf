@@ -2,7 +2,7 @@ import { describe, locate } from './anchors.mjs';
 import { paperBlocks, validId } from './paper.mjs';
 
 import { fail, sha256 } from './http.mjs';
-import { aiAuthor } from './mutate.mjs';
+import { aiAuthor, invalidateAcceptance } from './mutate.mjs';
 
 const invalid = message => fail('ERR_SYNC_INPUT', message);
 
@@ -105,6 +105,7 @@ export async function syncComments(db, state, body, paper, user) {
       root[key] = input[key];
     }
     if (!root.comment?.trim() && !root.suggestion?.trim()) invalid('Missing comment or suggestion');
+    invalidateAcceptance(root, 'root', target?.suggestion, root.suggestion);
     const sourceChanged = !target || ['blockId','anchorStart','anchorEnd','quote','anchorExact']
       .some(key => key in input && input[key] !== target[key]);
     const contextChanged = target && ['prefix','suffix','anchorOffset'].some(key => key in input && input[key] !== target[key]);

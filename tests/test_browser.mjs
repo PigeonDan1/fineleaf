@@ -768,11 +768,12 @@ try {
   const shared = await live('passcode');
   try {
     const origin = address(shared);
+    const section = 'sec-attention-visualizations';
     let reviewerLink;
     await checkedPage(async page => {
-      await page.goto(origin + '/?code=query-value#section-example');
+      await page.goto(origin + '/?code=query-value#' + section);
       await visible(page, '#auth-gate');
-      assert.equal(new URL(page.url()).hash, '#section-example');
+      assert.equal(new URL(page.url()).hash, '#' + section);
       assert.equal(await page.locator('#auth-passcode').inputValue(), '');
       await page.goto(origin + '/');
       await visible(page, '#auth-gate');
@@ -822,8 +823,51 @@ try {
       await page.locator(footnoteCall).click();
       await visible(page, '#paper-popover .ann-mark');
       await noOverflow(page, workspace);
+      await page.goto(origin + '/?lang=en#' + section);
+      await page.waitForFunction(id => {
+        const stage = document.querySelector('#paper-stage');
+        const target = document.getElementById(id);
+        return document.activeElement === target && stage.scrollTop > 1000 &&
+          target.getBoundingClientRect().top < stage.getBoundingClientRect().bottom;
+      }, section);
+      assert.equal(new URL(page.url()).hash, '#' + section);
     }, {invalidPasscode:true, permissions:['clipboard-read','clipboard-write']});
-    console.log('PASS live passcode owner: sign-in, role badge, copy share links, PDF upload and download, pinned footnote note and reload');
+    console.log('PASS live passcode owner: sign-in, role badge, copy share links, PDF, footnote reload and section focus');
+    await checkedPage(async page => {
+      await page.goto(origin + '/');
+      await visible(page, '#auth-passcode');
+      await page.locator('#auth-username').fill('Owner');
+      await page.locator('#auth-passcode').fill(ownerPasscode);
+      await page.locator('#auth-submit').click();
+      await textIs(page, '#user-role-badge', 'Owner');
+
+      const shareRoute = '**/api/admin/share-links';
+      const ready = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      await page.route(shareRoute, async route => {
+        const response = await route.fetch();
+        ready.resolve(response.status());
+        await release.promise;
+        await route.fulfill({response});
+      }, {times:1});
+      await page.locator('#btn-share-links').click();
+      const delivered = page.waitForResponse(shareRoute);
+      try {
+        assert.equal(await ready.promise, 200);
+        await page.locator('#btn-logout').click();
+        await visible(page, '#auth-gate');
+      } finally {
+        release.resolve();
+      }
+      await (await delivered).finished();
+      await page.waitForFunction(() => !document.querySelector('#btn-share-links').disabled);
+      await countIs(page, '#share-links-dialog[open], #share-links-list > *', 0);
+      const html = await page.content();
+      for (const code of [authorPasscode, reviewerPasscode]) {
+        assert.ok(!html.includes(code) && !html.includes(encodeURIComponent(code)));
+      }
+    });
+    console.log('PASS live passcode owner: an in-flight share-links response is discarded after sign-out');
     await checkedPage(async page => {
       const target = new URL(reviewerLink);
       target.searchParams.set('lang', 'en');

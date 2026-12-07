@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { openDatabase } from '../src/adapters/sqlite.mjs';
 import { createApp } from '../src/core/app.mjs';
 import { paperBlocks, plain } from '../src/core/paper.mjs';
 import { describe } from '../src/core/anchors.mjs';
+import { formatShareFragment, parseShareFragment } from '../src/core/roles.mjs';
 
 test('inline math markup preserves source text for anchors', () => {
   assert.equal(plain('For <span class="math-inline" data-latex="x&#x27; &lt; y">$x&#x27; &lt; y$</span>.'),
@@ -30,8 +33,7 @@ const paper = {
   footnotes: [{num:1, html:'Footnote anchors work.'}],
 };
 
-function fixture(t, mode, overrides = {}, options = {}) {
-  const db = openDatabase(':memory:');
+function fixture(t, mode, overrides = {}, { db = openDatabase(':memory:'), ...options } = {}) {
   t.after(() => db.close());
   const env = { DB: db, AUTH_MODE: mode, SYNC_API_KEY: 'test-sync-key', ...overrides };
   const app = createApp({ seedPaper: paper, ...options });
@@ -74,6 +76,49 @@ const passcodes = {
   AUTH_PASSCODE_REVIEWER: 'reviewer fixture',
 };
 const invites = { AUTH_INVITE_AUTHOR: 'authors-only', AUTH_INVITE_REVIEWER: 'reviewers-only' };
+
+test('Share fragments round-trip encoded characters and leave navigation anchors alone', () => {
+  const code = ' +%#& ';
+  assert.equal(formatShareFragment(code), '#code=%20%2B%25%23%26%20');
+  assert.equal(parseShareFragment(formatShareFragment(code)), code);
+  assert.equal(parseShareFragment('#sec-introduction'), null);
+  assert.equal(parseShareFragment('#thread-review'), null);
+  assert.equal(parseShareFragment('#code=%'), '');
+});
+
+test('A pre-RBAC database fails closed after reopening through the Node adapter', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'fineleaf-schema-'));
+  const file = join(dir, 'review.db');
+  const original = openDatabase(file, new URL('./fixtures/pre-rbac.sql', import.meta.url));
+  original.prepare("INSERT INTO review_users VALUES ('former',NULL,'Former Owner','fixture','admin',1,'now')").run();
+  original.close();
+  const { call, db, sync } = fixture(t, 'accounts', {}, { db: openDatabase(file) });
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  await expect(await call('/api/config'), 503, 'ERR_SCHEMA_UNSUPPORTED');
+  await expect(await call('/api/auth/login', { body: { identifier: 'Former Owner', password: 'fixture-password' } }),
+    503, 'ERR_SCHEMA_UNSUPPORTED');
+  await expect(await call('/api/auth/register', { body: {
+    username: 'New User', email: 'new@example.test', password: 'fixture-password',
+  } }), 503, 'ERR_SCHEMA_UNSUPPORTED');
+  await expect(await sync(accountPath), 503, 'ERR_SCHEMA_UNSUPPORTED');
+  assert.deepEqual(db.prepare('SELECT role FROM review_users').all().results.map(row => row.role), ['admin']);
+  assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE name='review_users_single_owner'").first(), null);
+});
+
+test('The schema guard rejects missing or incorrect owner indexes and out-of-range role data', async t => {
+  const { call, db } = fixture(t, 'accounts');
+  db.prepare('DROP INDEX review_users_single_owner').run();
+  await expect(await call('/api/config'), 503, 'ERR_SCHEMA_UNSUPPORTED');
+  db.prepare("CREATE INDEX review_users_single_owner ON review_users(role) WHERE role = 'owner'").run();
+  await expect(await call('/api/config'), 503, 'ERR_SCHEMA_UNSUPPORTED');
+  db.prepare('DROP INDEX review_users_single_owner').run();
+  db.prepare("CREATE UNIQUE INDEX review_users_single_owner ON review_users(role) WHERE role = 'owner'").run();
+  await expect(await call('/api/config'));
+  db.prepare('PRAGMA ignore_check_constraints = ON').run();
+  db.prepare("INSERT INTO review_users VALUES ('bad',NULL,'Bad Role','fixture','invalid',1,'now')").run();
+  await expect(await call('/api/config'), 503, 'ERR_SCHEMA_UNSUPPORTED');
+});
 
 test('None mode signs an owner token and preserves the actor ID when changing the display name', async t => {
   const { call, db } = fixture(t, 'none', { FINELEAF_DEFAULT_LANG: 'zh-CN', AUTH_DEFAULT_USER: 'Local Author' });
@@ -147,6 +192,24 @@ test('Duplicate passcodes, empty passcode configuration, and duplicate invites r
   await expect(await login(), 503, 'ERR_AUTH_CONFIG');
   Object.assign(env, { AUTH_MODE: 'accounts', AUTH_INVITE_AUTHOR: 'duplicates', AUTH_INVITE_REVIEWER: 'duplicates' });
   await expect(await call('/api/auth/register', { body: {} }), 503, 'ERR_AUTH_CONFIG');
+});
+
+test('Rotating or removing a passcode revokes only sessions for that role', async t => {
+  const { call, env } = fixture(t, 'passcode', passcodes);
+  const signIn = passcode => loginAs(call, { username: 'Contributor', passcode });
+  const reader = await signIn(env.AUTH_PASSCODE_REVIEWER);
+  const author = await signIn(env.AUTH_PASSCODE_AUTHOR);
+  const owner = await signIn(env.AUTH_PASSCODE_OWNER);
+  assert.match(decodeToken(reader.token).pv, /^[A-Za-z0-9_-]{22}$/);
+  assert.ok(!JSON.stringify(decodeToken(reader.token)).includes(env.AUTH_PASSCODE_REVIEWER));
+  env.AUTH_PASSCODE_REVIEWER = 'rotated-reviewer';
+  await expect(await call('/api/state', { token: reader.token }), 401, 'ERR_UNAUTHORIZED');
+  const rotated = await signIn(env.AUTH_PASSCODE_REVIEWER);
+  await expect(await call('/api/state', { token: rotated.token }));
+  delete env.AUTH_PASSCODE_REVIEWER;
+  await expect(await call('/api/state', { token: rotated.token }), 401, 'ERR_UNAUTHORIZED');
+  await expect(await call('/api/state', { token: author.token }));
+  await expect(await call('/api/state', { token: owner.token }));
 });
 
 test('Accounts validate signup, resolve invite roles and assign just one owner during concurrent signups', async t => {
@@ -237,6 +300,35 @@ test('Account provisioning enforces one owner and transfers ownership while revo
   assert.equal((await signIn(editor.email, 'changed-password')).currentRole, 'reviewer');
   await expect(await call(ownerId, { method: 'DELETE', token: newOwner.token }));
   await expect(await call(ownerId, { method: 'DELETE', token: newOwner.token }), 404, 'ERR_USER_NOT_FOUND');
+});
+
+test('Existing accounts keep signup from reopening owner registration', async t => {
+  const { call, sync } = fixture(t, 'accounts');
+  await expect(await sync(accountPath, { body: { username: 'Provisioned Author', password: 'fixture-password', role: 'author' } }));
+  const newcomer = await registerAs(call, { username: 'New User', email: 'new@example.test', password: 'fixture-password' });
+  assert.equal(newcomer.currentRole, 'reviewer');
+  const { users } = await expect(await sync(accountPath));
+  assert.deepEqual(users.map(user => user.role).sort(), ['author', 'reviewer']);
+});
+
+test('Restoring a pre-transfer snapshot cannot revive a revoked owner token', async t => {
+  const { call } = fixture(t, 'accounts');
+  const editor = { username: 'Editor', email: 'editor@example.test', password: 'editor-password' };
+  const owner = await registerAs(call, editor);
+  const reader = { username: 'Reader', email: 'reader@example.test', password: 'reader-password' };
+  const successor = await registerAs(call, reader);
+  const snapshot = await expect(await call('/api/db/export', { token: owner.token }));
+  await expect(await call(accountPath + '/' + successor.user.id, patch({ transferOwner: true }, owner.token)));
+  await expect(await call('/api/state', { token: owner.token }), 401, 'ERR_UNAUTHORIZED');
+  const currentOwner = await loginAs(call, { identifier: reader.email, password: reader.password });
+  await expect(await call('/api/db/import', { body: snapshot, token: currentOwner.token }));
+  await expect(await call('/api/state', { token: owner.token }), 401, 'ERR_UNAUTHORIZED');
+  const restoredOwner = await loginAs(call, { identifier: editor.email, password: editor.password });
+  assert.equal(restoredOwner.currentRole, 'owner');
+  assert.equal(restoredOwner.currentActorId, owner.currentActorId);
+  assert.equal(restoredOwner.user.tokenVersion, owner.user.tokenVersion);
+  assert.notEqual(decodeToken(restoredOwner.token).ep, decodeToken(owner.token).ep);
+  await expect(await call('/api/state', { token: restoredOwner.token }));
 });
 
 for (const mode of ['passcode', 'accounts']) {
@@ -391,6 +483,29 @@ test('Paper and comment sync preserve replies, re-anchor survivors, track orphan
     body: { paper_data: next, appliedCommentIds: ['applied'] },
   }));
   assert.equal(retry.version, syncResult.version);
+});
+
+test('Syncing an AI root invalidates a revised root proposal and preserves an accepted reply', async t => {
+  const { call, sync } = fixture(t, 'none');
+  const token = await guest(call);
+  const path = '/api/comments/ai-root';
+  const update = async fields => {
+    await expect(await sync('/api/sync/comments', { body: { comments: [{ id: 'ai-root', ...fields }] } }));
+    return (await expect(await call(path, { token }))).comment;
+  };
+  const accept = async acceptedSource => (await expect(await call(path, patch({ status: 'accepted', acceptedSource }, token)))).comment;
+  const acceptance = ({ status, acceptedSource, acceptedBy, acceptedAt }) => ({ status, acceptedSource, acceptedBy, acceptedAt });
+  const open = { status: 'open', acceptedSource: null, acceptedBy: null, acceptedAt: null };
+  await update(anchored('Alpha sentence', { suggestion: 'First proposal' }));
+  const original = await accept('root');
+  assert.deepEqual(acceptance(await update({ suggestion: ' First proposal ' })), acceptance(original));
+  assert.deepEqual(acceptance(await update({ suggestion: 'Revised proposal' })), open);
+  await accept('root');
+  assert.deepEqual(acceptance(await update({ suggestion: ' ' })), open);
+  const { reply } = await expect(await call(path + '/replies', { body: { suggestion: 'Reply proposal' }, token }), 201);
+  const acceptedReply = await accept(reply.id);
+  assert.deepEqual(acceptance(await update({ comment: 'Updated AI feedback', suggestion: 'Third proposal' })),
+    acceptance(acceptedReply));
 });
 
 test('Partial PDFs and snapshots round-trip with hashes, regions, comments, accounts and audit', async t => {

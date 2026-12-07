@@ -171,6 +171,7 @@
   "ERR_OVERLAP": "所选区域已有批注。",
   "ERR_PAPER": "论文数据无效。",
   "ERR_AUTH_CONFIG": "登录配置有误，请联系工作区所有者。",
+  "ERR_SCHEMA_UNSUPPORTED": "此工作区需要使用当前 Fineleaf 架构初始化的数据库。请联系工作区所有者。",
   "ERR_AUTH_MODE": "当前登录方式不可用。",
   "ERR_SIGNUP_DISABLED": "此工作区暂未开放注册。",
   "ERR_INVITE_CODE": "邀请码不正确。",
