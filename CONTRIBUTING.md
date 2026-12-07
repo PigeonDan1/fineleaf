@@ -12,17 +12,18 @@ Thank you for helping improve **Fineleaf**!
 ## Running the Test Suite
 
 ```bash
-# Run Python parser, PDF mapper, and CLI tests
-python3 -m unittest discover -s tests -p "test_*.py"
+# Run full unit & integration suite (Node core/avatars + Python parser/CLI)
+npm test
 
-# Run Node core/server tests
-node --test tests/test_server.mjs
+# Or run individual suites directly:
+python3 -m unittest discover -s tests -p "test_*.py"
+node --test tests/test_server.mjs tests/test_avatars.mjs
 
 # Build Cloudflare/Sites worker bundle
 npm run build:worker
 
 # Run end-to-end Playwright browser tests (live server + static demo)
-node tests/test_browser.mjs
+npm run test:browser
 ```
 
 ## Submitting Changes

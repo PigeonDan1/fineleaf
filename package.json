@@ -1,7 +1,27 @@
 {
   "name": "fineleaf",
   "version": "0.1.0",
+  "description": "Self-hosted collaborative LaTeX paper polishing workspace for co-authors and AI agents with synchronized PDF review and inline KaTeX previews.",
+  "license": "MIT",
   "type": "module",
+  "homepage": "https://whk-sjtu.github.io/fineleaf/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/whk-sjtu/fineleaf.git"
+  },
+  "bugs": {
+    "url": "https://github.com/whk-sjtu/fineleaf/issues"
+  },
+  "keywords": [
+    "latex",
+    "academic-writing",
+    "paper-review",
+    "pdf-viewer",
+    "ai-agents",
+    "katex",
+    "cloudflare-workers",
+    "self-hosted"
+  ],
   "engines": { "node": ">=24.0.0" },
   "scripts": {
     "start": "node src/adapters/node.mjs",
