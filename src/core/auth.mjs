@@ -111,9 +111,39 @@ async function signingKey(env) {
   return crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
 }
 
-async function passcodeVersion(key, role, code) {
-  const signature = await crypto.subtle.sign('HMAC', key, encoder.encode(`fineleaf-passcode-v1:${role}:${code}`));
-  return bearer64(new Uint8Array(signature).subarray(0, 16));
+async function passcodeVersion(env, key, codes, role) {
+  const entries = await Promise.all(roles.map(async name => {
+    const code = codes.get(name);
+    const hash = code ? bearer64(new Uint8Array(
+      await crypto.subtle.sign('HMAC', key, encoder.encode(`fineleaf-passcode-v1:${name}:${code}`))
+    ).subarray(0, 16)) : null;
+    return [name, hash];
+  }));
+  const select = env.DB.prepare("SELECT value FROM review_config WHERE name='passcode_versions'");
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const row = await select.first();
+    const current = row ? JSON.parse(row.value) : {};
+    let changed = !row;
+    const next = {};
+    for (const [name, hash] of entries) {
+      if (current[name]?.hash === hash && current[name]?.gen) next[name] = current[name];
+      else {
+        changed = true;
+        next[name] = { hash, gen: crypto.randomUUID() };
+      }
+    }
+    if (!changed) return next[role].hash ? next[role].gen : null;
+    const serialized = JSON.stringify(next);
+    if (row) {
+      await env.DB.prepare("UPDATE review_config SET value=? WHERE name='passcode_versions' AND value=?")
+        .bind(serialized, row.value).run();
+    } else {
+      await env.DB.prepare("INSERT OR IGNORE INTO review_config VALUES ('passcode_versions',?)")
+        .bind(serialized).run();
+    }
+  }
+  const finalState = JSON.parse((await select.first()).value);
+  return entries.find(([name]) => name === role)?.[1] && finalState[role]?.gen ? finalState[role].gen : null;
 }
 
 async function tokenResult(env, { authMode, codes }, user) {
@@ -121,7 +151,7 @@ async function tokenResult(env, { authMode, codes }, user) {
   const payload = { u: user.username, role: user.role, mode: authMode, aid: user.actorId,
     exp: Math.floor(Date.now() / 1000) + ttl };
   if (authMode === 'accounts') Object.assign(payload, { tv: user.token_version, ep: user.epoch });
-  if (authMode === 'passcode') payload.pv = await passcodeVersion(key, user.role, codes.get(user.role));
+  if (authMode === 'passcode') payload.pv = await passcodeVersion(env, key, codes, user.role);
   const encoded = bearer64(encoder.encode(JSON.stringify(payload)));
   const signature = await crypto.subtle.sign('HMAC', key, encoder.encode(encoded));
   return {
@@ -158,8 +188,8 @@ export async function authenticate(request, env, { authMode, codes }) {
       row.epoch === payload.ep ? accountActor(row) : null;
   }
   if (authMode === 'passcode') {
-    const code = codes.get(payload.role);
-    if (!code || !await constantEqual(payload.pv, await passcodeVersion(signing, payload.role, code))) return null;
+    const expected = await passcodeVersion(env, signing, codes, payload.role);
+    if (!expected || !await constantEqual(payload.pv, expected)) return null;
   }
   return { username: payload.u, role: payload.role, actorId: payload.aid };
 }

@@ -211,6 +211,7 @@ export async function importSnapshot(db, snapshot) {
   }
   writes.push(db.prepare('UPDATE review_revision SET version=? WHERE id=1').bind(revision));
   writes.push(db.prepare("UPDATE review_config SET value=? WHERE name='snapshot_epoch'").bind(crypto.randomUUID()));
+  writes.push(db.prepare("DELETE FROM review_config WHERE name='passcode_versions'"));
   await db.batch(writes);
   return { revision };
 }

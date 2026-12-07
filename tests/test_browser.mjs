@@ -814,7 +814,9 @@ try {
 
       await page.locator(footnoteCall).click();
       await visible(page, '#paper-popover');
-      await postNote(page, '#paper-popover .entry-text', 'To illustrate why', 'Live footnote selection', 'Owner proposal.');
+      const noteCard = await postNote(page, '#paper-popover .entry-text', 'To illustrate why', 'Live footnote selection', 'Owner proposal.');
+      const noteId = await noteCard.getAttribute('data-comment-id');
+      assert.ok(noteId);
       await visible(page, '#paper-popover .ann-mark');
       await page.waitForLoadState('networkidle');
       await page.reload();
@@ -831,8 +833,27 @@ try {
           target.getBoundingClientRect().top < stage.getBoundingClientRect().bottom;
       }, section);
       assert.equal(new URL(page.url()).hash, '#' + section);
+      await page.goto(origin + '/?lang=en#thread-' + noteId);
+      await visible(page, `.comment-card[data-comment-id="${noteId}"].is-active`);
+      await page.waitForFunction(id => {
+        const canvas = document.querySelector('#margin-canvas');
+        const card = canvas?.querySelector(`.comment-card[data-comment-id="${CSS.escape(id)}"].is-active`);
+        if (!canvas || !card) return false;
+        const pane = canvas.getBoundingClientRect();
+        const box = card.getBoundingClientRect();
+        return box.top >= pane.top && box.bottom <= pane.bottom;
+      }, noteId);
+      assert.equal(new URL(page.url()).hash, '#thread-' + noteId);
+      await page.goto(reviewerLink);
+      await visible(page, '#app');
+      await textIs(page, '#user-role-badge', 'Owner');
+      assert.equal(new URL(page.url()).hash, '');
+      await page.locator('#btn-logout').click();
+      await visible(page, '#auth-gate');
+      assert.equal(await page.locator('#auth-passcode').inputValue(), '');
+      assert.equal(await page.locator('#auth-share-notice').isVisible(), false);
     }, {invalidPasscode:true, permissions:['clipboard-read','clipboard-write']});
-    console.log('PASS live passcode owner: sign-in, role badge, copy share links, PDF, footnote reload and section focus');
+    console.log('PASS live passcode owner: sign-in, role badge, copy share links, PDF, footnote reload, anchor navigation and clean share-link logout');
     await checkedPage(async page => {
       await page.goto(origin + '/');
       await visible(page, '#auth-passcode');

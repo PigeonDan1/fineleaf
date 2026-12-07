@@ -236,7 +236,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
 
   window.addEventListener('hashchange', () => {
     const code = takeShareCode();
-    if (code === null && !appEl.hidden) jumpToPaperAnchor();
+    if (code === null && !appEl.hidden) jumpToHashTarget();
     if (!code || auth) return;
     shareCode = code;
     if (!config) return;
@@ -277,7 +277,10 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
   });
 
   $('btn-logout').addEventListener('click', () => {
+    shareCode = null;
     saveAuth(null);
+    authForm.reset();
+    $('auth-share-notice').hidden = true;
     authTab = 'login';
     configureAuth();
     showAuthGate();
@@ -387,11 +390,25 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     $('auth-paper-sub').title = title;
   }
 
-  function jumpToPaperAnchor() {
-    const target = $(location.hash.slice(1));
-    if (!target?.closest('#paper-sheet')) return;
-    if (paperStage.hidden) layout.set('text', true);
-    navigation.jump(target);
+  function jumpToHashTarget() {
+    const raw = location.hash.slice(1);
+    if (!raw) return;
+    let id = raw;
+    try { id = decodeURIComponent(raw); } catch {}
+    const target = $(id);
+    if (target?.closest('#paper-sheet')) {
+      if (paperStage.hidden) layout.set('text', true);
+      navigation.jump(target);
+      return;
+    }
+    const threadId = id.startsWith('thread-') ? id.slice('thread-'.length) : id;
+    const thread = comments.find(comment => comment.id === id || comment.id === threadId);
+    if (!thread) return;
+    if (!cardFor(thread.id)) {
+      filterStatus = 'all';
+      renderCommentsList();
+    }
+    focusComment(thread.id, true);
   }
 
   async function enterWorkspace() {
@@ -412,7 +429,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     renderPaper();
     initializeAnnotations();
     layout.apply();
-    jumpToPaperAnchor();
+    jumpToHashTarget();
     startPolling();
   }
 
@@ -1966,16 +1983,21 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
       updatePaperMetadata();
       $('demo-ribbon').hidden = !demo;
       if (auth?.authMode !== config.authMode) saveAuth(null);
-      prefillShareCode();
       if (config.authMode === 'none' && !auth) await signIn('guest', {});
-      if (auth) await enterWorkspace();
-      else {
+      if (auth) {
+        await enterWorkspace();
+        shareCode = null;
+      } else {
+        prefillShareCode();
         configureAuth();
         showAuthGate();
       }
     } catch (error) {
       if (!config) await initializeLanguage({}, demo).catch(() => {});
-      if (config) configureAuth();
+      if (config) {
+        if (!auth) prefillShareCode();
+        configureAuth();
+      }
       authForm.hidden = !config || config.authMode === 'none';
       showAuthGate(error.code || 'ERR_INTERNAL');
     }

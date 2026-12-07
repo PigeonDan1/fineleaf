@@ -194,13 +194,13 @@ test('Duplicate passcodes, empty passcode configuration, and duplicate invites r
   await expect(await call('/api/auth/register', { body: {} }), 503, 'ERR_AUTH_CONFIG');
 });
 
-test('Rotating or removing a passcode revokes only sessions for that role', async t => {
+test('Rotating, removing, or restoring a passcode permanently revokes prior sessions for that role', async t => {
   const { call, env } = fixture(t, 'passcode', passcodes);
   const signIn = passcode => loginAs(call, { username: 'Contributor', passcode });
   const reader = await signIn(env.AUTH_PASSCODE_REVIEWER);
   const author = await signIn(env.AUTH_PASSCODE_AUTHOR);
   const owner = await signIn(env.AUTH_PASSCODE_OWNER);
-  assert.match(decodeToken(reader.token).pv, /^[A-Za-z0-9_-]{22}$/);
+  assert.match(decodeToken(reader.token).pv, /^[0-9a-f-]{36}$/i);
   assert.ok(!JSON.stringify(decodeToken(reader.token)).includes(env.AUTH_PASSCODE_REVIEWER));
   env.AUTH_PASSCODE_REVIEWER = 'rotated-reviewer';
   await expect(await call('/api/state', { token: reader.token }), 401, 'ERR_UNAUTHORIZED');
@@ -208,6 +208,12 @@ test('Rotating or removing a passcode revokes only sessions for that role', asyn
   await expect(await call('/api/state', { token: rotated.token }));
   delete env.AUTH_PASSCODE_REVIEWER;
   await expect(await call('/api/state', { token: rotated.token }), 401, 'ERR_UNAUTHORIZED');
+  env.AUTH_PASSCODE_REVIEWER = passcodes.AUTH_PASSCODE_REVIEWER;
+  await expect(await call('/api/state', { token: reader.token }), 401, 'ERR_UNAUTHORIZED');
+  await expect(await call('/api/state', { token: rotated.token }), 401, 'ERR_UNAUTHORIZED');
+  const restored = await signIn(env.AUTH_PASSCODE_REVIEWER);
+  assert.notEqual(decodeToken(restored.token).pv, decodeToken(reader.token).pv);
+  await expect(await call('/api/state', { token: restored.token }));
   await expect(await call('/api/state', { token: author.token }));
   await expect(await call('/api/state', { token: owner.token }));
 });
