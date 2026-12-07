@@ -11,7 +11,7 @@ An open-source (MIT), self-hosted collaborative workspace for refining LaTeX man
 
 [![Project Page](https://img.shields.io/badge/Project_Page-Overview-0f172a?style=flat-square)](https://whk-sjtu.github.io/fineleaf/)
 [![Live Demo](https://img.shields.io/badge/Live_Demo-Launch_Now-2563eb?style=flat-square)](https://whk-sjtu.github.io/fineleaf/demo/)
-[![Deployment: Agent First](https://img.shields.io/badge/Deployment-Agent_First-4f46e5?style=flat-square)](#-agent-first-deployment)
+[![Deployment: Agent First](https://img.shields.io/badge/Deployment-Agent_First-4f46e5?style=flat-square)](#agent-first-deployment)
 [![License: MIT](https://img.shields.io/badge/License-MIT-059669?style=flat-square)](./LICENSE)
 
 <br />
