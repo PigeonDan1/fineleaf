@@ -517,7 +517,13 @@ async function checkPdfToolbar(page) {
       text.dispatchEvent(new WheelEvent('wheel', {deltaY:1}));
       text.scrollTop += rect.top + rect.height / 2 - text.getBoundingClientRect().top - text.clientHeight * .31;
     });
-    await page.waitForFunction(() => document.querySelector('#pdf-pane').dataset.anchor === 'eq-1');
+    await page.waitForFunction(region => {
+      const pdf = document.querySelector('#pdf-pane');
+      const sheet = pdf.querySelector(`.pdf-page[data-page="${region.page}"]`);
+      const focus = pdf.scrollTop + pdf.getBoundingClientRect().height * .37;
+      const midpoint = sheet.offsetTop + (region.rect[1] + region.rect[3]) * sheet.clientHeight / 2;
+      return pdf.dataset.anchor === 'eq-1' && Math.abs(focus - midpoint) <= 3;
+    }, map.blocks['eq-1'].regions[0]);
   }
   await showEquation();
   const beforePan = await geometry();
