@@ -1487,13 +1487,76 @@ mark.ann-mark.is-active,
 
 #pdf-pane {
   position: relative;
+  container-type: inline-size;
   overflow: auto;
+  overflow-anchor: none;
   overscroll-behavior: contain;
   padding: 8px 0;
   background: #e8e8eb;
 }
+#pdf-pane.pdf-horizontal-locked { overflow-x: hidden; touch-action: pan-y pinch-zoom; }
 #pdf-status { text-align: center; font-size: 13px; color: var(--text-muted); padding: 12px; }
-#pdf-pages { display: grid; gap: 10px; }
+#pdf-content { width: max(100%, var(--pdf-width, 100%)); min-height: 100%; }
+#pdf-pages { display: grid; gap: 10px; width: min(100%, var(--pdf-width, 100%)); margin-inline: auto; }
+.pdf-toolbar-position {
+  position: sticky;
+  top: 8px;
+  left: 0;
+  width: 100cqw;
+  height: 0;
+  z-index: 1;
+}
+#pdf-toolbar {
+  position: absolute;
+  left: 50%;
+  translate: -50% 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, .85);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 1px 4px #17142c16;
+  color: var(--text-main);
+  font: 12px var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  opacity: .4;
+  transition: opacity var(--motion);
+}
+#pdf-toolbar:is(:hover, :focus-within) { opacity: 1; }
+.pdf-toolbar-group { display: flex; align-items: center; gap: 1px; }
+.pdf-toolbar-group:first-child { padding: 0 4px 0 1px; border-right: 1px solid var(--border); }
+#pdf-toolbar :is(button, input) {
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+#pdf-toolbar button { display: grid; place-items: center; width: 23px; cursor: pointer; }
+#pdf-toolbar button:disabled { opacity: .4; cursor: default; }
+#pdf-toolbar button:enabled:hover, #pdf-toolbar input:hover { background: var(--bg-subtle); }
+#pdf-toolbar :is(button, input):focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+#pdf-toolbar button[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
+#pdf-toolbar svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+#pdf-lock-horizontal[aria-pressed="false"] .pdf-lock-closed,
+#pdf-lock-horizontal[aria-pressed="true"] .pdf-lock-open { display: none; }
+#pdf-toolbar input { text-align: center; }
+#pdf-page-number { width: max(24px, calc(var(--pdf-page-digits, 2) * 1ch + 5px)); }
+#pdf-zoom { width: 36px; }
+@media (hover: none), (pointer: coarse) {
+  #pdf-toolbar { opacity: 1; }
+  #pdf-toolbar :is(button, input) { height: 36px; }
+  @container (min-width: 245px) {
+    #pdf-toolbar :is(button, input) { min-width: 34px; font-size: 16px; }
+    #pdf-zoom { width: 48px; }
+  }
+}
 .pdf-page { position: relative; background: white; box-shadow: 0 1px 4px #17142c26; overflow: hidden; }
 .pdf-page canvas, .pdf-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .pdf-highlight {
@@ -1528,8 +1591,12 @@ mark.ann-mark.is-active,
   border-radius: 99px;
   background: rgba(50, 60, 82, .37);
 }
+.scroll-thumb[aria-orientation="horizontal"] { height: 12px; }
+.scroll-thumb[aria-orientation="horizontal"]::after { inset: auto 0 2px; width: auto; height: 5px; }
 .scroll-thumb:is(.over-pane, .scrolling, .dragging, :hover, :focus-visible) { opacity: 1; pointer-events: auto; }
 .scroll-thumb:is(:hover, .dragging, :focus-visible)::after { background: rgba(50, 60, 82, .62); }
+.scroll-thumb[aria-disabled="true"] { pointer-events: none; }
+.scroll-thumb[aria-disabled="true"]::after { opacity: .55; }
 
 /* Transitions & Motion */
 :is(.editor-overlay, .drawer-backdrop, .modal-backdrop, .selection-popover, .toast, .toc-backdrop) {

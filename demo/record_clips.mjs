@@ -374,6 +374,8 @@ async function openWorkspace(browser, url, contextOptions, captureZoom = 1) {
       /* The custom scroll thumbs use viewport coordinates and shift under capture zoom. */
       #demo-ribbon, .scroll-thumb { display: none !important; }
     `});
+    // Use the full PDF page width for the fixed recording layout.
+    await page.locator('#pdf-fit-width').evaluate(button => button.click());
     await page.locator('#pdf-pages canvas').first().waitFor();
     await page.locator('#pdf-pages .pdf-highlight').first().waitFor();
     const session = await context.newCDPSession(page);
