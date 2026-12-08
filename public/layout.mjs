@@ -22,7 +22,10 @@ export function reviewLayout(onChange, desktop = {toc:true,pdf:false,text:true,n
   if (shared && !shared.pdf && !shared.text) shared.text = true;
   const preferences = () => shared || localPreferences();
   const persist = () => localStorage.setItem(storageKey,JSON.stringify(state));
-  let handles = [], shown = [], layoutKey = '', drag;
+  const effectivePanes = (p, narrow) => narrow
+    ? {...p, text:p.text && !p.pdf, notes:p.notes && !p.pdf}
+    : p;
+  let handles = [], shown = [], layoutKey = '', drag, lastNarrow = null, lastWidth = 0;
   function widths() {
     const weights = state.sizes[layoutKey] || defaults;
     const room = grid.clientWidth - (shown.length-1)*7;
@@ -87,7 +90,9 @@ export function reviewLayout(onChange, desktop = {toc:true,pdf:false,text:true,n
   function apply() {
     const p=preferences(), narrow=mobile();
     if (!p.pdf && !p.text) p.text=true;
-    const effective = shared ? p : {...p, text:p.text && !(narrow && p.pdf), notes:p.notes && (!narrow || !p.pdf)};
+    const effective = effectivePanes(p, narrow);
+    lastNarrow = narrow;
+    lastWidth = grid.clientWidth;
     for (const k of names) {
       panes[k].hidden=!effective[k];
       panes[k].inert=!effective[k];
@@ -96,10 +101,10 @@ export function reviewLayout(onChange, desktop = {toc:true,pdf:false,text:true,n
       btn.setAttribute('aria-expanded',String(effective[k]));
     }
     id('app').classList.toggle('mobile-sheet-open',narrow&&effective.notes);
-    id('app').classList.toggle('toc-drawer-open',narrow&&p.toc);
-    id('toc-backdrop').hidden=!(narrow&&p.toc);
-    id('btn-mobile-comments').hidden=narrow && !p.text;
-    panes.pdf.tabIndex=p.pdf?0:-1;
+    id('app').classList.toggle('toc-drawer-open',narrow&&effective.toc);
+    id('toc-backdrop').hidden=!(narrow&&effective.toc);
+    id('btn-mobile-comments').hidden=narrow && !effective.text;
+    panes.pdf.tabIndex=effective.pdf?0:-1;
     const visible=names.filter(k=>effective[k]);
     const key=(narrow?'mobile-':'desktop-')+visible.join('-');
     if(layoutKey!==key) {
@@ -111,8 +116,11 @@ export function reviewLayout(onChange, desktop = {toc:true,pdf:false,text:true,n
     onChange(effective);
   }
   function set(k,value) {
-    const p = {...preferences()}, narrow=mobile();
-    if (p[k] === value) return;
+    const narrow=mobile();
+    const current = preferences();
+    const effective = effectivePanes(current, narrow);
+    if (effective[k] === value) return;
+    const p = k === 'toc' ? {...current} : {...effective};
     if (k==='pdf' || k==='text') {
       const other=k==='pdf'?'text':'pdf';
       if (!value && !p[other]) {
@@ -139,6 +147,10 @@ export function reviewLayout(onChange, desktop = {toc:true,pdf:false,text:true,n
   id('toc-backdrop').addEventListener('click',()=>set('toc',false));
   id('btn-close-sheet').addEventListener('click',()=>set('notes',false));
   id('btn-mobile-comments').addEventListener('click',()=>set('notes',true));
-  window.addEventListener('resize',apply);
+  window.addEventListener('resize',()=>{
+    const narrow = mobile();
+    if (narrow === lastNarrow && narrow && grid.clientWidth === lastWidth) return;
+    apply();
+  });
   return {apply,set};
 }

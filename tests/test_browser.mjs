@@ -64,6 +64,8 @@ async function checkedPage(run, options = {}) {
   const {
     viewport,
     hasTouch = false,
+    deviceScaleFactor = 1,
+    reducedMotion = 'reduce',
     colorScheme = 'light',
     invalidPasscode = false,
     renameConflict = false,
@@ -73,7 +75,7 @@ async function checkedPage(run, options = {}) {
     locale = 'en-US',
     workflowMediaPrefix,
   } = options;
-  const context = await browser.newContext({viewport, hasTouch, colorScheme, reducedMotion:'reduce', locale, permissions});
+  const context = await browser.newContext({viewport, hasTouch, deviceScaleFactor, colorScheme, reducedMotion, locale, permissions});
   const page = await context.newPage();
   page.setDefaultTimeout(9000);
   const errors = [];
@@ -753,6 +755,298 @@ async function checkPdfScrollSync(page) {
   console.log(`PASS References. Heading 10/references, ${references.join(', ')}`);
   console.log(`PASS Text to PDF. Appendix heading 13/sec-attention-visualizations, Figure 3 ${figure3.page}/${figure3.anchor}, Figure 4 ${figure4.page}/${figure4.anchor}, Figure 5 ${figure5.page}/${figure5.anchor}, footnotes alone ${notesOnly.page}/${notesOnly.anchor}`);
   console.log(`PASS PDF to Text. 14/figure-4, 15/figure-5, steady prose over Figure 2 on 4/${mixedPage[0]}`);
+}
+
+async function checkMobilePdfStability(url) {
+  await checkedPage(async page => {
+    await page.goto(url + '?panes=pdf,text');
+    await visible(page, '#pdf-pane');
+    await visible(page, '.pdf-page[data-page="1"] canvas');
+    assert.equal(await page.locator('#pdf-pane').isVisible(), true);
+    assert.equal(await page.locator('#paper-stage').isVisible(), false);
+    assert.equal(await page.locator('#margin-pane').isVisible(), false);
+    assert.equal(await page.locator('#btn-mobile-comments').isVisible(), false);
+
+    const cssMetrics = await page.evaluate(() => {
+      const pageEl = document.querySelector('.pdf-page');
+      const posEl = document.querySelector('.pdf-toolbar-position');
+      return {
+        contain: getComputedStyle(pageEl).contain,
+        zIndex: getComputedStyle(posEl).zIndex,
+      };
+    });
+    assert.ok(
+      cssMetrics.contain === 'content' ||
+      (cssMetrics.contain.includes('layout') && cssMetrics.contain.includes('paint') && cssMetrics.contain.includes('style')),
+      `Expected .pdf-page paint/layout/style containment, got ${cssMetrics.contain}`);
+    assert.equal(cssMetrics.zIndex, '2');
+
+    // Switching back and forth between HTML and PDF works cleanly on narrow viewports opened with ?panes=pdf,text.
+    await page.locator('#btn-toggle-text').click();
+    await visible(page, '#paper-stage');
+    assert.equal(await page.locator('#pdf-pane').isVisible(), false);
+    await page.locator('#btn-toggle-pdf').click();
+    await visible(page, '#pdf-pane');
+    await visible(page, '.pdf-page[data-page="1"] canvas');
+    assert.equal(await page.locator('#paper-stage').isVisible(), false);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
+    const initialLeft = await page.evaluate(() => document.querySelector('#pdf-pane').scrollLeft);
+    assert.ok(initialLeft > 10, `Expected zoomed mobile PDF scrollLeft > 10, got ${initialLeft}`);
+
+    // Locked horizontal scroll snaps real drift (>= 1px) back to centered offset.
+    await page.evaluate(() => { document.querySelector('#pdf-pane').scrollLeft = 0; });
+    await page.waitForFunction(expected => Math.abs(document.querySelector('#pdf-pane').scrollLeft - expected) <= 1, initialLeft);
+
+    // Height-only viewport changes (mobile URL bar / keyboard) keep canvas mounted and scrollLeft stable.
+    await page.evaluate(() => {
+      window.__canvasRemoved = false;
+      const p1 = document.querySelector('.pdf-page[data-page="1"]');
+      window.__p1Observer = new MutationObserver(records => {
+        for (const record of records) {
+          for (const node of record.removedNodes) {
+            if (node.nodeName === 'CANVAS') window.__canvasRemoved = true;
+          }
+        }
+      });
+      window.__p1Observer.observe(p1, {childList: true});
+    });
+
+    for (const height of [760, 810, 844]) {
+      await page.setViewportSize({width: 390, height});
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const state = await page.evaluate(() => ({
+        hasCanvas: Boolean(document.querySelector('.pdf-page[data-page="1"] canvas')),
+        removed: window.__canvasRemoved,
+        left: document.querySelector('#pdf-pane').scrollLeft,
+      }));
+      assert.equal(state.hasCanvas, true, `Page 1 canvas vanished at height ${height}`);
+      assert.equal(state.removed, false, `Page 1 canvas was detached at height ${height}`);
+      assert.ok(Math.abs(state.left - initialLeft) <= 1, `Horizontal drift at height ${height}: ${state.left} vs ${initialLeft}`);
+    }
+    await page.evaluate(() => { window.__p1Observer?.disconnect(); });
+
+    // Scrolling immediately after height-only resizes rasterizes newly visible pages without stalling.
+    await page.evaluate(() => {
+      const pane = document.querySelector('#pdf-pane');
+      const p4 = document.querySelector('.pdf-page[data-page="4"]');
+      pane.scrollTo({top: p4.offsetTop, left: pane.scrollLeft, behavior: 'instant'});
+    });
+    await visible(page, '.pdf-page[data-page="4"] canvas');
+
+    // Render/evict hysteresis keeps pages in intermediate buffer and evicts far offscreen pages.
+    await page.evaluate(() => {
+      const pane = document.querySelector('#pdf-pane');
+      pane.scrollTo({top: 0, left: pane.scrollLeft, behavior: 'instant'});
+    });
+    await visible(page, '.pdf-page[data-page="1"] canvas');
+
+    const midVisiblePage = await page.evaluate(() => {
+      const pane = document.querySelector('#pdf-pane');
+      const p1 = document.querySelector('.pdf-page[data-page="1"]');
+      pane.scrollTo({top: p1.offsetTop + p1.clientHeight + pane.clientHeight * 1.3, left: pane.scrollLeft, behavior: 'instant'});
+      const focus = pane.scrollTop + pane.clientHeight * .5;
+      const target = [...pane.querySelectorAll('.pdf-page')].find(p => p.offsetTop + p.clientHeight > focus);
+      return Number(target?.dataset.page);
+    });
+    await visible(page, `.pdf-page[data-page="${midVisiblePage}"] canvas`);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await page.locator('.pdf-page[data-page="1"] canvas').count(), 1,
+      'Page 1 canvas should stay rasterized inside the 2.2x hysteresis keep buffer');
+
+    const farVisiblePage = await page.evaluate(() => {
+      const pane = document.querySelector('#pdf-pane');
+      const p1 = document.querySelector('.pdf-page[data-page="1"]');
+      pane.scrollTo({top: p1.offsetTop + p1.clientHeight + pane.clientHeight * 2.8, left: pane.scrollLeft, behavior: 'instant'});
+      const focus = pane.scrollTop + pane.clientHeight * .5;
+      const target = [...pane.querySelectorAll('.pdf-page')].find(p => p.offsetTop + p.clientHeight > focus);
+      return Number(target?.dataset.page);
+    });
+    await visible(page, `.pdf-page[data-page="${farVisiblePage}"] canvas`);
+    await countIs(page, '.pdf-page[data-page="1"] canvas', 0);
+
+    // 300% -> 400% zoom at DPR 3 caps canvas pixel count to <= 5,242,880 and reuses the capped canvas without re-rendering.
+    await page.evaluate(() => {
+      const pane = document.querySelector('#pdf-pane');
+      pane.scrollTo({top: 0, left: pane.scrollLeft, behavior: 'instant'});
+    });
+    await visible(page, '.pdf-page[data-page="1"] canvas');
+    await page.locator('#pdf-zoom').fill('300');
+    await page.locator('#pdf-zoom').press('Enter');
+    await page.waitForFunction(() => {
+      const canvas = document.querySelector('.pdf-page[data-page="1"] canvas');
+      return canvas && canvas.clientWidth > 1050 && canvas.width > 1800;
+    });
+    await page.evaluate(() => {
+      window.__capReplacements = 0;
+      const p1 = document.querySelector('.pdf-page[data-page="1"]');
+      window.__capObserver = new MutationObserver(records => {
+        for (const record of records) {
+          for (const node of record.addedNodes) {
+            if (node.nodeName === 'CANVAS') window.__capReplacements++;
+          }
+        }
+      });
+      window.__capObserver.observe(p1, {childList: true});
+    });
+    for (let step = 0; step < 10; step++) {
+      await page.locator('#pdf-zoom-in').click();
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    }
+    assert.equal(await page.locator('#pdf-zoom').inputValue(), '400%');
+    await page.waitForTimeout(200);
+    const capReplacements = await page.evaluate(() => {
+      window.__capObserver?.disconnect();
+      return window.__capReplacements;
+    });
+    assert.equal(capReplacements, 0, `Zooming 300%->400% above cap should reuse canvas, got ${capReplacements} replacements`);
+    const canvasCaps = await page.evaluate(() => [...document.querySelectorAll('#pdf-pages canvas')].map(canvas => ({
+      width: canvas.width,
+      height: canvas.height,
+      pixels: canvas.width * canvas.height,
+    })));
+    assert.ok(canvasCaps.length >= 1);
+    for (const {width, height, pixels} of canvasCaps) {
+      assert.ok(width > 0 && height > 0);
+      assert.ok(width <= 4096 && height <= 4096, `Canvas exceeds 4096px dim: ${width}x${height}`);
+      assert.ok(pixels <= 5_242_880, `Canvas exceeds 5MP cap: ${pixels}`);
+    }
+
+    // Opening the TOC drawer on narrow screen preserves shared ?panes=pdf,text,comments when widening.
+    await page.goto(`${url}?panes=pdf,text,comments`);
+    await visible(page, '#pdf-pane');
+    assert.equal(await page.locator('#paper-stage').isVisible(), false);
+    assert.equal(await page.locator('#margin-pane').isVisible(), false);
+    await page.locator('#btn-toggle-toc').click();
+    await visible(page, '#toc-sidebar');
+    assert.equal(new URL(page.url()).searchParams.get('panes'), 'toc,pdf,text,comments');
+    await page.setViewportSize({width: 1200, height: 844});
+    await visible(page, '#paper-stage');
+    await visible(page, '#margin-pane');
+    assert.equal(await page.locator('#pdf-pane').isVisible(), true);
+    assert.equal(await page.locator('#toc-sidebar').isVisible(), true);
+
+    // Mismatched map vs PDF.js page aspect ratio (e.g. 612x800 map entry for 612x792 PDF page) must settle without re-render loop.
+    await page.setViewportSize({width: 390, height: 844});
+    await page.route('**/pdf_map.json', async route => {
+      const response = await route.fetch();
+      const body = await response.json();
+      body.pages = body.pages.map((dims, idx) => (idx === 0 ? [612, 800] : dims));
+      await route.fulfill({response, contentType: 'application/json', body: JSON.stringify(body)});
+    });
+    await page.goto(`${url}?panes=pdf`);
+    await visible(page, '.pdf-page[data-page="1"] canvas');
+    await page.locator('#pdf-zoom').fill('300');
+    await page.locator('#pdf-zoom').press('Enter');
+    await page.waitForFunction(() => {
+      const canvas = document.querySelector('.pdf-page[data-page="1"] canvas');
+      return canvas && canvas.clientWidth > 1050 && canvas.width > 1800;
+    });
+    await page.waitForTimeout(120);
+    await page.evaluate(() => {
+      window.__mismatchReplacements = 0;
+      const p1 = document.querySelector('.pdf-page[data-page="1"]');
+      window.__mismatchObserver = new MutationObserver(records => {
+        for (const record of records) {
+          for (const node of record.addedNodes) {
+            if (node.nodeName === 'CANVAS') window.__mismatchReplacements++;
+          }
+        }
+      });
+      window.__mismatchObserver.observe(p1, {childList: true});
+    });
+    await page.waitForTimeout(600);
+    const mismatchReplacements = await page.evaluate(() => {
+      window.__mismatchObserver?.disconnect();
+      return window.__mismatchReplacements;
+    });
+    await page.unroute('**/pdf_map.json');
+    assert.equal(mismatchReplacements, 0,
+      `Mismatched map vs PDF.js aspect ratio triggered ${mismatchReplacements} extra canvas replacements`);
+    console.log(`PASS mobile PDF stability 390×844 DPR 3: single-pane ?panes=pdf,text, TOC preserves shared panes, height resizes, hysteresis, 300%->400% cap reuse (${canvasCaps[0].width}×${canvasCaps[0].height}), mismatched aspect ratio settles`);
+  }, {viewport: {width: 390, height: 844}, hasTouch: true, deviceScaleFactor: 3, reducedMotion: 'no-preference'});
+}
+
+async function checkDesktopSmoothScrollSync(url) {
+  await checkedPage(async page => {
+    await page.goto(url);
+    await visible(page, '#pdf-pane');
+    await visible(page, '#paper-stage');
+    await visible(page, '#pdf-pages canvas');
+    await page.evaluate(() => document.fonts.ready);
+
+    async function sampleSync(selector, {fromPdf = false, fraction = .5} = {}) {
+      return page.evaluate(async ({selector, fromPdf, fraction}) => {
+        const pdf = document.querySelector('#pdf-pane');
+        const text = document.querySelector('#paper-stage');
+        const source = fromPdf ? pdf : text;
+        const follower = fromPdf ? text : pdf;
+        const targetEl = document.querySelector(selector);
+        const offset = source.clientHeight * (fromPdf ? .37 : .31);
+        const rect = targetEl.getBoundingClientRect();
+        const top = source.scrollTop + rect.top + fraction * rect.height - source.getBoundingClientRect().top - offset;
+        source.dispatchEvent(new WheelEvent('wheel', {deltaY: Math.sign(top - source.scrollTop) || 1}));
+        source.scrollTo({top, behavior: 'instant'});
+
+        const samples = [];
+        let quietFrames = 0;
+        for (let frame = 0; frame < 90; frame++) {
+          await new Promise(requestAnimationFrame);
+          const entry = {pdfTop: pdf.scrollTop, textTop: text.scrollTop, anchor: pdf.dataset.anchor};
+          samples.push(entry);
+          const prev = samples[samples.length - 2];
+          if (prev && Math.abs(entry.pdfTop - prev.pdfTop) <= 0.1 && Math.abs(entry.textTop - prev.textTop) <= 0.1) {
+            quietFrames++;
+            if (frame >= 20 && quietFrames >= 6) break;
+          } else {
+            quietFrames = 0;
+          }
+        }
+        return {
+          samples,
+          sourceDelta: top - (fromPdf ? samples[0].pdfTop : samples[0].textTop),
+          followerInitial: fromPdf ? samples[0].textTop : samples[0].pdfTop,
+        };
+      }, {selector, fromPdf, fraction});
+    }
+
+    // Position at Section 3 and wait for initial smooth jump to settle.
+    await sampleSync('#sec-3');
+    await page.waitForFunction(() => document.querySelector('#pdf-pane').dataset.anchor === 'sec-3');
+
+    // Eased Text -> PDF transitions across equations/figures converge monotonically with zero oscillation.
+    for (const selector of ['#eq-1', '#figure-2', '#table-1']) {
+      const {samples} = await sampleSync(selector);
+      const textTops = samples.map(s => s.textTop);
+      const pdfTops = samples.map(s => s.pdfTop);
+      assert.ok(Math.max(...textTops) - Math.min(...textTops) <= 1,
+        `Leader #paper-stage drifted while syncing ${selector}: ${Math.min(...textTops)}..${Math.max(...textTops)}`);
+      assert.ok(pdfTops.at(-1) > pdfTops[0] + 50,
+        `Follower #pdf-pane did not advance for ${selector}: ${pdfTops[0]} -> ${pdfTops.at(-1)}`);
+      for (let i = 1; i < pdfTops.length; i++) {
+        assert.ok(pdfTops[i] - pdfTops[i - 1] >= -0.5,
+          `Follower #pdf-pane reversed direction at frame ${i} for ${selector}: ${pdfTops[i - 1]} -> ${pdfTops[i]}`);
+      }
+      assert.ok(Math.abs(pdfTops.at(-1) - pdfTops.at(-5)) <= 0.5,
+        `Follower #pdf-pane did not settle for ${selector}: tail=${pdfTops.slice(-5)}`);
+    }
+
+    // Eased PDF -> Text transition converges monotonically without #pdf-pane pull-back.
+    const {samples: pdfLed} = await sampleSync('.pdf-page[data-page="4"]', {fromPdf: true, fraction: .5});
+    const pdfTops = pdfLed.map(s => s.pdfTop);
+    const textTops = pdfLed.map(s => s.textTop);
+    assert.ok(Math.max(...pdfTops) - Math.min(...pdfTops) <= 1,
+      `Leader #pdf-pane drifted while syncing page 4: ${Math.min(...pdfTops)}..${Math.max(...pdfTops)}`);
+    assert.ok(textTops.at(-1) < textTops[0] - 50,
+      `Follower #paper-stage did not scroll upward to page 4: ${textTops[0]} -> ${textTops.at(-1)}`);
+    for (let i = 1; i < textTops.length; i++) {
+      assert.ok(textTops[i] - textTops[i - 1] <= 0.5,
+        `Follower #paper-stage reversed direction at frame ${i}: ${textTops[i - 1]} -> ${textTops[i]}`);
+    }
+    assert.ok(Math.abs(textTops.at(-1) - textTops.at(-5)) <= 0.5,
+      `Follower #paper-stage did not settle: tail=${textTops.slice(-5)}`);
+    console.log('PASS desktop smooth scroll sync 1440×900 (reducedMotion: no-preference): monotonic bidirectional convergence with zero oscillation');
+  }, {viewport: {width: 1440, height: 900}, reducedMotion: 'no-preference'});
 }
 
 async function checkPdfToolbar(page) {
@@ -2315,6 +2609,8 @@ try {
       await page.goto(start + 'demo/');
       await checkPdfScrollSync(page);
     }, {viewport:{width:1440, height:900}});
+    await checkDesktopSmoothScrollSync(start + 'demo/');
+    await checkMobilePdfStability(start + 'demo/');
     await checkedPage(async page => {
       await checkStaleDemoState(page, start + 'demo/');
       assert.equal(new URL(page.url()).pathname, '/fineleaf/demo/');
