@@ -436,7 +436,7 @@ async function checkMath(page) {
 }
 
 async function checkLanding(start) {
-  const workflowMedia = /^step-[1-4]\.(mp4|png)$/;
+  const workflowMedia = /^step-[1-4](-dark)?\.(mp4|png)$/;
   const mediaExists = file => existsSync(join(site, 'media', file));
   const workflowMediaPrefix = start + 'media/';
   const demoLink = 'a.hero-cta[href="./demo/"]';
@@ -558,6 +558,35 @@ async function checkLanding(start) {
     await page.waitForURL(start + 'demo/');
     await visible(page, '#paper-stage');
   }, {viewport:{width:1440, height:900}, permissions:['clipboard-read','clipboard-write'], workflowMediaPrefix});
+  // Landing page stays Light Mode by default even under dark OS preference, and smoothly switches to Dark Mode + dark media on toggle.
+  await checkedPage(async page => {
+    const playsH264 = await openLanding(page);
+    assert.equal(await page.locator('html').getAttribute('data-theme'), 'light');
+    assert.equal(await page.locator('body').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(246, 245, 241)');
+    assert.equal(await page.locator('#nav-theme-btn').getAttribute('aria-pressed'), 'false');
+    await page.locator('#nav-theme-btn').click();
+    assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');
+    assert.equal(await page.locator('#nav-theme-btn').getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.evaluate(() => localStorage.getItem('fineleaf_theme_v1')), 'dark');
+    await page.waitForFunction(() => getComputedStyle(document.body).backgroundColor === 'rgb(20, 23, 28)');
+    await page.waitForFunction(() => document.getElementById('wf-video-dark').classList.contains('is-active'));
+    const darkSrc = await page.locator('#wf-source-dark').getAttribute('src');
+    assert.equal(darkSrc, './media/step-1-dark.mp4');
+    if (mediaExists('step-1-dark.mp4') && playsH264) {
+      await page.waitForFunction(() => {
+        const player = document.getElementById('wf-video-dark');
+        return player.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && !player.paused;
+      });
+    }
+    await page.locator('[data-step="3"]').click();
+    assert.equal(await page.locator('#wf-source-dark').getAttribute('src'), './media/step-3-dark.mp4');
+    await noOverflow(page);
+    // Navigating to Live Demo preserves the chosen Dark Mode.
+    await page.locator(demoLink).click();
+    await page.waitForURL(start + 'demo/');
+    await visible(page, '#paper-stage');
+    assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');
+  }, {viewport:{width:1440, height:900}, colorScheme:'dark', workflowMediaPrefix});
   await checkedPage(async page => {
     await openLanding(page);
     await visible(page, demoLink);

@@ -14,7 +14,14 @@ const zoom = 1.25;
 const fps = 30;
 const duration = 11.5;
 const media = join(site, 'media');
-const previewOnly = process.argv.slice(2).includes('--preview-only');
+const cliArgs = process.argv.slice(2);
+const previewOnly = cliArgs.includes('--preview-only');
+const themeFlagIndex = cliArgs.indexOf('--theme');
+const themeMode = themeFlagIndex >= 0 ? cliArgs[themeFlagIndex + 1] : 'both';
+if (!['light', 'dark', 'both'].includes(themeMode)) {
+  throw Error(`Unsupported --theme value: ${themeMode}. Expected light, dark, or both.`);
+}
+const themes = themeMode === 'both' ? ['light', 'dark'] : [themeMode];
 const attentionLink = '#toc-nav a[href="#subsubsec-3.2.1"]';
 const attention = '#paper-body [data-block-id="p-subsubsec-3.2.1-1"]';
 const card = id => `.comment-card[data-comment-id="${id}"]`;
@@ -267,13 +274,14 @@ const clips = [
       await pause(650);
       await scrollTo(thread, '#margin-canvas', 25);
     },
-    async act(page, cursor, poster) {
+    async act(page, cursor, poster, theme = 'light') {
       await pause(1450);
       await cursor.click(page.locator(acceptButton), 850);
       const replacement = page.locator(acceptedEquation);
       await replacement.locator('.katex-display').waitFor();
       assert.equal(await page.locator('#eq-1 .paper-eq-num').innerText(), '(1)');
-      assert.equal(await replacement.evaluate(el => getComputedStyle(el).color), 'rgb(6, 78, 59)');
+      const expectedColor = theme === 'dark' ? 'rgb(167, 243, 208)' : 'rgb(6, 78, 59)';
+      assert.equal(await replacement.evaluate(el => getComputedStyle(el).color), expectedColor);
       assert.ok(await replacement.evaluate(el => {
         const box = el.getBoundingClientRect(), pane = document.getElementById('paper-stage').getBoundingClientRect();
         return box.top >= pane.top && box.bottom <= pane.bottom;
@@ -352,14 +360,16 @@ async function captureFrames(session, directory, act) {
 async function openWorkspace(browser, url, contextOptions, captureZoom = 1, {
   sizes = {toc:175, pdf:360, text:620, notes:365},
   fitPdfWidth = true,
+  theme = 'light',
 } = {}) {
-  const context = await browser.newContext({locale:'en-US', ...contextOptions});
+  const context = await browser.newContext({locale:'en-US', colorScheme: theme, ...contextOptions});
   try {
-    await context.addInitScript(sizes => {
+    await context.addInitScript(({sizes, theme}) => {
+      localStorage.setItem('fineleaf_theme_v1', theme);
       localStorage.setItem('fineleaf_layout_v1', JSON.stringify({sizes:{
         'desktop-toc-pdf-text-notes': sizes,
       }}));
-    }, sizes);
+    }, {sizes, theme});
     const page = await context.newPage();
     page.setDefaultTimeout(7000);
     const errors = [];
@@ -392,21 +402,22 @@ async function openWorkspace(browser, url, contextOptions, captureZoom = 1, {
   }
 }
 
-async function record(browser, url, clip, step, scratch) {
-  const directory = join(scratch, `frames-${step}`);
+async function record(browser, url, clip, step, scratch, theme = 'light') {
+  const suffix = theme === 'dark' ? '-dark' : '';
+  const directory = join(scratch, `frames-${step}${suffix}`);
   await mkdir(directory);
-  const {context, page, session, errors} = await openWorkspace(browser, url, {viewport}, zoom);
-  const mp4 = join(scratch, `step-${step}.mp4`);
+  const {context, page, session, errors} = await openWorkspace(browser, url, {viewport}, zoom, {theme});
+  const mp4 = join(scratch, `step-${step}${suffix}.mp4`);
   let totalFrames;
   try {
     await clip.prepare?.(page);
     await page.evaluate(installCursor, zoom);
     const cursor = pointer(page);
     await cursor.moveTo(...clip.start, 0);
-    const poster = () => page.screenshot({path:join(scratch, `step-${step}.png`)});
+    const poster = () => page.screenshot({path:join(scratch, `step-${step}${suffix}.png`)});
     totalFrames = await captureFrames(session, directory, async () => {
       await pause(550);
-      await clip.act(page, cursor, poster);
+      await clip.act(page, cursor, poster, theme);
     });
     assert.deepEqual(errors, [], 'Unexpected browser errors during capture');
   } finally {
@@ -419,15 +430,17 @@ async function record(browser, url, clip, step, scratch) {
     '-movflags', '+faststart', '-threads', '2', mp4,
   ]);
   await rm(directory, {recursive:true});
-  console.log(`Recorded step ${step} (${clip.name})`);
+  console.log(`Recorded step ${step} [${theme}] (${clip.name})`);
 }
 
-async function capturePreview(browser, url, scratch) {
+async function capturePreview(browser, url, scratch, theme = 'light') {
+  const suffix = theme === 'dark' ? '-dark' : '';
   const {context, page, errors} = await openWorkspace(browser, url, {
     viewport, deviceScaleFactor:2,
   }, 1, {
     sizes: {toc:205, pdf:554, text:720, notes:420},
     fitPdfWidth: false,
+    theme,
   });
   try {
     const toolbar = page.locator('#pdf-toolbar');
@@ -464,12 +477,12 @@ async function capturePreview(browser, url, scratch) {
           `The preview must show ${locator} fully inside ${paneSelector}: ${JSON.stringify({box, pane})}.`);
       }
     }
-    const retina = join(scratch, 'preview-retina.png');
+    const retina = join(scratch, `preview${suffix}-retina.png`);
     await page.screenshot({path:retina});
     await run(ffmpeg, [
       '-hide_banner', '-loglevel', 'error', '-i', retina,
       '-vf', `scale=${viewport.width}:${viewport.height}:flags=lanczos`, '-frames:v', '1', '-threads', '1',
-      join(scratch, 'preview.png'),
+      join(scratch, `preview${suffix}.png`),
     ]);
     assert.deepEqual(errors, [], 'Unexpected browser errors during preview capture');
   } finally {
@@ -487,21 +500,26 @@ try {
     const server = await serveSite();
     try {
       const url = `http://127.0.0.1:${server.address().port}${sitePrefix}demo/?lang=en`;
-      for (const [index, clip] of clipsToRecord.entries()) await record(browser, url, clip, index + 1, scratch);
-      await capturePreview(browser, url, scratch);
+      for (const theme of themes) {
+        for (const [index, clip] of clipsToRecord.entries()) await record(browser, url, clip, index + 1, scratch, theme);
+        await capturePreview(browser, url, scratch, theme);
+      }
     } finally {
       await new Promise(done => server.close(done));
     }
   } finally {
     await browser.close();
   }
-  for (const [index] of clipsToRecord.entries()) {
-    for (const extension of ['mp4', 'png']) {
-      const file = `step-${index + 1}.${extension}`;
-      await rename(join(scratch, file), join(media, file));
+  for (const theme of themes) {
+    const suffix = theme === 'dark' ? '-dark' : '';
+    for (const [index] of clipsToRecord.entries()) {
+      for (const extension of ['mp4', 'png']) {
+        const file = `step-${index + 1}${suffix}.${extension}`;
+        await rename(join(scratch, file), join(media, file));
+      }
     }
+    await rename(join(scratch, `preview${suffix}.png`), resolve(site, `../docs/assets/preview${suffix}.png`));
   }
-  await rename(join(scratch, 'preview.png'), resolve(site, '../docs/assets/preview.png'));
 } finally {
   await rm(scratch, {recursive: true, force: true});
 }
