@@ -213,6 +213,35 @@ class ParserTests(unittest.TestCase):
             self.assertNotIn(unwanted, table["html"])
         self.assertEqual(paper["blocks"][-1]["id"], "references")
 
+    def test_table_color_macros_rules_and_phantoms(self):
+        paper, _ = self.build(r"""
+            \documentclass{article}
+            \definecolor{wash}{HTML}{DBE7ED}
+            \newcommand{\stripe}{\rowcolor{wash}}
+            \begin{document}
+            \begin{table}\begin{tabular*}{\linewidth}{lcr}
+            \toprule \rowcolor[gray]{0.9} Item & \multicolumn{2}{l}{Group} \\
+            \cmidrule{2-3} Name & A & B \\
+            \midrule \stripe One & \cellcolor{red!20} 2 & 4\phantom{(x)} \\
+            \hdashline Two & 5 & \hphantom{z}6 \\
+            \noalign{\vskip 2pt} Three & 7 & 8 \\
+            \noalign{\hrule} Four & 9 & 10 \\
+            \bottomrule\end{tabular*}\end{table}
+            \end{document}
+        """)
+        grid = ElementTree.fromstring(paper["blocks"][0]["html"])
+        upper, lower = grid.findall("./thead/tr")
+        self.assertEqual(upper[1].get("class"), "text partial-rule")
+        self.assertEqual(upper.get("style"), "--table-fill:#e6e6e6")
+        self.assertEqual([c.get("class") for c in lower], ["text", "center", "metric"])
+        one, two, three, four = grid.findall("./tbody/tr")
+        self.assertEqual(one.get("style"), "--table-fill:#DBE7ED")
+        self.assertEqual([c.get("style") for c in one],
+                         [None, "--table-fill:color-mix(in srgb, red 20%, white)", None])
+        self.assertEqual([r.get("class") for r in [two, three, four]], ["dashed-divider", None, "group-divider"])
+        self.assertEqual([(r[-1][0].get("class"), r[-1][0].get("aria-hidden")) for r in (one, two)],
+                         [("tex-phantom", "true")] * 2)
+
     def test_wrapped_column_labels(self):
         for extra in ("", r"& & $n<k$ \\"):
             with self.subTest(extra=extra):

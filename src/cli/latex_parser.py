@@ -3,7 +3,7 @@
 import argparse
 from collections import Counter
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import hashlib
 import html
 import json
@@ -48,7 +48,8 @@ REF_KINDS = {"section": "Section", "subsection": "Section", "subsubsection": "Se
 CITES = {"cite", "citep", "citet", "citealp", "citealt", "citeauthor", "citeyear"}
 REFS = {"ref", "eqref", "autoref", "cref", "Cref", "pageref"}
 INLINE_BUILTINS = CHARS.keys() | ACCENTS.keys() | STYLES.keys() | UNWRAP.keys() | DROP.keys() | CITES | REFS | {
-    "footnote", "footnotetext", "thanks", "nicefrac", "frac", "makecell", "shortstack", "begin", "end", "verb"
+    "footnote", "footnotetext", "thanks", "nicefrac", "frac", "makecell", "shortstack",
+    "phantom", "hphantom", "begin", "end", "verb",
 }
 MACRO_DEFINITIONS = {"newcommand", "renewcommand", "providecommand"}
 GRAPHIC_EXTENSIONS = (".pdf", ".png", ".jpg", ".jpeg", ".webp", ".svg")
@@ -170,7 +171,22 @@ def top_split(source, delimiter):
 
 
 TABLE_ALIGNMENT = dict.fromkeys("lpmbX", "text") | dict.fromkeys("rS", "metric") | {"c": "center"}
-TABLE_RULE = re.compile(r"\\(toprule|midrule|bottomrule|hline|specialrule|cmidrule|cline|addlinespace|rule|vspace)\b\*?")
+TABLE_RULE = re.compile(r"\\(toprule|midrule|bottomrule|hline|specialrule|cmidrule|cline|hdashline|"
+                        r"noalign|addlinespace|rule|vspace)\b\*?")
+
+
+def phantom_html(content):
+    return f'<span class="tex-phantom" aria-hidden="true">{content}</span>'
+
+
+def css_color(value):
+    # Only carry a color literal into the generated style attribute.
+    value = value.strip()
+    if re.fullmatch(r"#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})|[a-zA-Z]{1,24}", value):
+        return value
+    if re.fullmatch(r"(?:rgb|hsl)a?\([0-9.,% /]+\)", value, re.I):
+        return value
+    return ""
 
 
 def table_columns(spec):
@@ -201,15 +217,26 @@ class TableCell:
     indented: bool = False
     partial_rule: bool = False
     scope: str | None = None
+    background: str = ""
+    top_rule: str = ""
+    bottom_rule: str = ""
 
     def render(self, scope=None):
-        scope = self.scope or scope
-        styles = [self.alignment]
+        scope = scope or self.scope
+        styles = [self.alignment or ("center" if scope == "colgroup" else "text")]
         if self.partial_rule:
             styles.append("partial-rule")
+        if self.top_rule:
+            styles.append(self.top_rule + "-top")
+        if self.bottom_rule:
+            styles.append(self.bottom_rule + "-bottom")
+        if self.background:
+            styles.append("shaded")
         if self.indented and scope not in {"col", "colgroup"}:
             styles.append("indented-label")
         attrs = [f'class="{" ".join(styles)}"']
+        if self.background:
+            attrs.append(f'style="--table-fill:{self.background}"')
         if scope:
             attrs.append(f'scope="{scope}"')
         if self.rowspan > 1:
@@ -220,20 +247,36 @@ class TableCell:
         return f'<{tag} {" ".join(attrs)}>{self.html}</{tag}>'
 
 
+@dataclass
+class TableRow:
+    cells: list[TableCell]
+    background: str = ""
+    classes: set = field(default_factory=set)
+
+    def open_tag(self):
+        classes = self.classes | ({"shaded"} if self.background else set())
+        label = f' class="{" ".join(sorted(classes))}"' if classes else ""
+        fill = f' style="--table-fill:{self.background}"' if self.background else ""
+        return f"<tr{label}{fill}>"
+
+
 def merge_header_lines(rows):
     """Join a rectangular header only when each later line continues the one above."""
-    if len(rows) < 2 or any(cell.colspan != 1 or cell.rowspan != 1 or cell.partial_rule
-                            or cell.scope not in {None, "col"}
-                            for row in rows for cell in row):
+    if len(rows) < 2 or any(row.background or row.classes for row in rows):
         return rows
-    for above, line in zip(rows, rows[1:]):
+    grid = [row.cells for row in rows]
+    if any(cell.colspan != 1 or cell.rowspan != 1 or cell.partial_rule
+           or cell.background or cell.scope not in {None, "col"} for row in grid for cell in row):
+        return rows
+    for above, line in zip(grid, grid[1:]):
         filled = [i for i, cell in enumerate(line) if plain(cell.html).strip()]
         if len(line) != len(above) or not filled or len(filled) == len(line):
             return rows
         if any(not plain(above[i].html).strip() or above[i].alignment != line[i].alignment for i in filled):
             return rows
-    return [[replace(column[0], html="<br/> ".join(cell.html for cell in column if plain(cell.html).strip()))
-             for column in zip(*rows)]]
+    cells = [replace(column[0], html="<br/> ".join(cell.html for cell in column if plain(cell.html).strip()))
+             for column in zip(*grid)]
+    return [TableRow(cells)]
 
 
 def table_colgroups(row):
@@ -245,20 +288,70 @@ def table_colgroups(row):
 def render_table_head(rows):
     if not rows:
         return ""
-    lines = ["".join(cell.render("colgroup" if cell.colspan > 1 else "col") for cell in row)
-             for row in rows]
-    return table_colgroups(rows[0]) + "<thead><tr>" + "</tr><tr>".join(lines) + "</tr></thead>"
+    parts = [table_colgroups(rows[0].cells), "<thead>"]
+    for row in rows:
+        parts.append(row.open_tag())
+        for cell in row.cells:
+            parts.append(cell.render("colgroup" if cell.colspan > 1 or cell.scope == "colgroup" else "col"))
+        parts.append("</tr>")
+    return "".join(parts) + "</thead>"
 
 
-def table_cell_source(source):
+def table_color(model, value, palette):
+    value = value.strip()
+    if model == "HTML":
+        return "#" + value if re.fullmatch(r"[0-9a-fA-F]{6}", value) else ""
+    if model in {"rgb", "RGB", "gray"}:
+        parts = [part.strip() for part in value.split(",")]
+        if len(parts) != (1 if model == "gray" else 3) or not all(
+                re.fullmatch(r"(?:[0-9]{1,3}(?:\.[0-9]*)?|\.[0-9]+)", part) for part in parts):
+            return ""
+        maximum = 255 if model == "RGB" else 1
+        if any(float(part) > maximum for part in parts):
+            return ""
+        channels = parts * 3 if model == "gray" else parts
+        return "#" + "".join(f"{round(float(part) * 255 / maximum):02x}" for part in channels)
+    if model not in {"", "named"}:
+        return ""
+    base, *mix = value.split("!")
+    color = palette.get(base) or css_color(base)
+    if not mix:
+        return color
+    if len(mix) > 2 or not re.fullmatch(r"\d{1,3}", mix[0]) or int(mix[0]) > 100:
+        return ""
+    other = (palette.get(mix[1]) or css_color(mix[1])) if len(mix) == 2 and mix[1] else "white"
+    if color and other:
+        return f"color-mix(in srgb, {color} {int(mix[0])}%, {other})"
+    return ""
+
+
+def table_cell_source(source, macros, palette):
     width = height = 1
     alignment = None
+    fills = {}
+    expansions = 0
     while source := source.strip():
         if source.startswith("{"):
             value, end = group(source, 0)
             if end == len(source):
                 source = value
                 continue
+        command = COMMAND.match(source)
+        if (command and expansions < 20 and (macro := macros.get(command[1]))
+                and re.match(r"\\(?:cell|row)color\b", macro[2])):
+            replacement, end = expand_macro(source, command.end(), macro)
+            if replacement is not None:
+                expansions += 1
+                source = replacement + source[end:]
+                command = COMMAND.match(source)
+        if command and command[1] in {"rowcolor", "cellcolor"}:
+            options, args, end = arguments(source, command.end(), 1)
+            if not args:
+                break
+            fills[command[1]] = table_color(options[0] if options else "", args[0], palette)
+            _, _, end = arguments(source, end, 0, option_limit=2)
+            source = source[end:]
+            continue
         match = re.match(r"\\(multicolumn|multirow)\b", source)
         if not match:
             break
@@ -276,7 +369,7 @@ def table_cell_source(source):
             else:
                 height = int(count)
         source = value + source[end:]
-    return source, width, height, alignment
+    return source, width, height, alignment, fills
 
 
 def split_paragraphs(source):
@@ -765,6 +858,9 @@ class Parser:
         body = re.split(r"\\end\s*\{document\}", body, maxsplit=1)[0]
         before, marker, after = body.partition(r"\maketitle")
         self.macros = preamble_macros(self.preamble)
+        self.table_colors = {"green": "#00ff00"}  # xcolor uses full-intensity green.
+        for _, _, (key, model, value), _, _ in calls(self.preamble, {"definecolor"}, 3):
+            self.table_colors[key] = table_color(model, value, self.table_colors)
         metadata = {"title", "author", "affiliation", "institute", "address", "email"}
         if marker:
             self.preamble += "\n" + before
@@ -978,6 +1074,12 @@ class Parser:
                 if name in STYLES:
                     tag = STYLES[name]
                     output.append(f"<{tag}>{render(args[0])}</{tag}>")
+                elif name in {"phantom", "hphantom"}:
+                    value = args[0]
+                    content = (" " if value[:1].isspace() else "") + render(value)
+                    if value.strip() and value[-1:].isspace():
+                        content += " "
+                    output.append(phantom_html(content))
                 elif name in {"makecell", "shortstack"}:
                     output.append("<br/> ".join(render(line) for line in top_split(args[0], r"\\")))
                 elif name in CITES:
@@ -1235,13 +1337,20 @@ class Parser:
                     span, pos = group(source, pos)
                     if rows and (interval := re.fullmatch(r"\s*([0-9]+)\s*-\s*([0-9]+)\s*", span or "")):
                         first, last = map(int, interval.groups())
-                        for cell in rows[-1][1]:
+                        for cell in rows[-1].cells:
                             if first <= cell.start + 1 and cell.start + cell.colspan <= last:
                                 cell.partial_rule = True
+                elif rule == "noalign":
+                    material, pos = group(source, pos)
+                    if material and re.search(r"\\h?rule\b", material) and rows:
+                        repeated = re.search(r"\\[cx]?leaders\s*\\hbox\b", material)
+                        pending.add("dashed-divider" if repeated else "group-divider")
                 elif rule in {"specialrule", "rule", "vspace"}:
                     _, _, pos = arguments(source, pos, {"specialrule": 3, "rule": 2, "vspace": 1}[rule])
                 if rows and rule in {"midrule", "hline", "specialrule"}:
                     pending.add("group-divider")
+                elif rows and rule == "hdashline":
+                    pending.add("dashed-divider")
                 elif rows and rule == "addlinespace":
                     pending.add("spaced-row")
                 source = source[pos:].lstrip()
@@ -1251,8 +1360,10 @@ class Parser:
                 header_rows = len(rows)
                 pending.remove("group-divider")
             cells, column = [], 0
+            row_fill = ""
             for value in top_split(source, "&"):
-                value, width, height, align = table_cell_source(value)
+                value, width, height, align, fills = table_cell_source(value, self.macros, self.table_colors)
+                row_fill = fills.get("rowcolor", row_fill)
                 if not value and occupied.get(column, 0) > len(rows):
                     column += width
                     continue
@@ -1260,28 +1371,28 @@ class Parser:
                     column += 1
                 align = align or (columns[column] if column < len(columns) else "text")
                 cells.append(TableCell(column, width, height, align, self.inline(value),
-                                       column == 0 and bool(re.match(r"\\hspace\b", value))))
+                                       column == 0 and bool(re.match(r"\\hspace\b", value)),
+                                       background=fills.get("cellcolor", "")))
                 if height > 1:
                     occupied.update({i: len(rows) + height for i in range(column, column + width)})
                 column += width
-            rows.append((pending, cells))
+            rows.append(TableRow(cells, row_fill, pending))
             pending = set()
 
         if header_rows is None:
             header_rows = int(len(rows) > 1)
         parts = ['<table class="academic-table">']
-        head = [cells for _, cells in rows[:header_rows]]
-        if not any(classes for classes, _ in rows[1:header_rows]):
-            head = merge_header_lines(head)
+        head = merge_header_lines(rows[:header_rows])
         if rows and not head:
-            parts.append(table_colgroups(rows[0][1]))
+            parts.append(table_colgroups(rows[0].cells))
         parts.extend((render_table_head(head), "<tbody>"))
-        for i, (classes, cells) in enumerate(rows[header_rows:]):
-            if i and "group-divider" in classes:
+        span_end = 0
+        for i, row in enumerate(rows[header_rows:]):
+            if i and i >= span_end and row.classes & {"group-divider", "dashed-divider"}:
                 parts.append("</tbody><tbody>")
-            row_classes = f' class="{" ".join(sorted(classes))}"' if classes else ""
-            parts.append(f"<tr{row_classes}>")
-            for cell in cells:
+            parts.append(row.open_tag())
+            for cell in row.cells:
+                span_end = max(span_end, i + cell.rowspan)
                 scope = None
                 if cell.start == 0 and cell.html:
                     scope = "rowgroup" if cell.rowspan > 1 else "row"

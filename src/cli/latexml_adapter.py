@@ -1,7 +1,7 @@
 """Convert local LaTeXML-oxide output to Fineleaf's review document."""
 from collections import Counter
 from contextlib import ExitStack
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from html import escape
 from html.parser import HTMLParser
@@ -16,8 +16,8 @@ from urllib.parse import unquote, urlsplit
 import xml.etree.ElementTree as ET
 
 from latex_parser import (
-    GRAPHIC_EXTENSIONS, Parser, SPACE, TableCell, group, image_size, inline_math, merge_header_lines, plain,
-    read_aux, render_table_head, skip_space, slugify, write_json,
+    GRAPHIC_EXTENSIONS, Parser, SPACE, TableCell, TableRow, group, image_size, inline_math, merge_header_lines, plain,
+    css_color, phantom_html, read_aux, render_table_head, skip_space, slugify, write_json,
 )
 
 
@@ -455,7 +455,7 @@ class Adapter:
         source = re.sub(r"\\(eqref|ref)\{([^{}]+)\}", reference, math_source(node))
         return normalize_math(source)
 
-    def inline(self, node, omit=()):
+    def inline(self, node, omit=(), *, table=False):
         if isinstance(node, str):
             return escape(re.sub(r"[ \t\r\n\f]+", " ", node), quote=False)
         if node.tag in IGNORED_TAGS or any(node.has(cls) for cls in omit):
@@ -476,13 +476,15 @@ class Adapter:
         if node.has("ltx_inline-block") and not any(isinstance(c, str) and c.strip() for c in node.children):
             lines = list(node.elements())
             if lines and all(line.has("ltx_p") for line in lines):
-                return "<br/> ".join(self.inline(line, omit) for line in lines)
+                return "<br/> ".join(self.inline(line, omit, table=table) for line in lines)
         if node.tag in {"ul", "ol", "dl"}:
             lines = [self.contents(item, omit={"ltx_tag"}) for item in node.elements()
                      if item.has("ltx_item") or item.tag == "li"]
             return "".join(f'<br>{i}. {line}' if node.tag == "ol" else f'<br>• {line}'
                            for i, line in enumerate(lines, 1))
-        value = "".join(self.inline(child, omit) for child in node.children)
+        value = "".join(self.inline(child, omit, table=table) for child in node.children)
+        if node.has("ltx_phantom") or node.has("ltx_hphantom"):
+            return phantom_html(value)
         if node.tag == "a":
             target = fragment(node.attrs.get("href", ""))
             if key := self.citations.get(target):
@@ -500,7 +502,13 @@ class Adapter:
         elif node.has("ltx_font_italic") or node.has("ltx_emph"):
             tag = "em"
         if tag:
-            return f"<{tag}>{value}</{tag}>"
+            value = f"<{tag}>{value}</{tag}>"
+        if table and node.has("ltx_inline-block") and (alignment := horizontal_alignment(node)):
+            width = style_value(node, "--ltx-box-width")
+            if re.fullmatch(r"(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:pt|px|em|ex|rem|%)", width):
+                return f'<span class="tex-box {alignment}" style="width:{width}">{value}</span>'
+        if tag:
+            return value
         if node.tag == "p" or node.has("ltx_para"):
             return " " + value + " "
         return value
@@ -692,6 +700,7 @@ class Adapter:
         elif kind in {"table", "figure"}:
             block["caption"] = self.contents(heading, omit={"ltx_tag"})
             if kind == "table":
+                block["caption"] = re.sub(r"^(?:<br\s*/?>\s*)+", "", block["caption"])
                 tables = [node] if node.has("ltx_tabular") else [
                     n for n in node.descendants() if n.has("ltx_tabular")]
                 block["html"] = "".join(self.table(table) for table in tables)
@@ -740,85 +749,128 @@ class Adapter:
         return images
 
     def table(self, node):
-        groups = table_groups(node)
+        groups = []
+        loose = []
+        for child in node.elements():
+            if child.tag in {"thead", "tbody", "tfoot"}:
+                groups.append((child.tag, self.table_rows(child.elements())))
+            elif child.tag == "tr" or child.has("ltx_tr"):
+                loose.append(child)
+        if loose:
+            rows = self.table_rows(loose)
+            boundary = next((i for i, row in enumerate(rows)
+                             if not all(cell.scope for cell in row.cells)), len(rows))
+            if boundary:
+                groups.append(("thead", rows[:boundary]))
+            groups.append(("tbody", rows[boundary:]))
+        if groups and groups[0][0] == "tbody":
+            rows = groups[0][1]
+            if count := ruled_header_count(rows):
+                groups[:1] = [("thead", rows[:count]), ("tbody", rows[count:])]
+
         parts = ['<table class="academic-table">']
         for index, (tag, rows) in enumerate(groups):
+            if not rows:
+                continue
             if tag == "thead":
-                head = None
-                if rows and index + 1 < len(groups) and groups[index + 1][0] == "tbody":
-                    # A sparse line can land in tbody with only its text marked as column headers.
+                head = header_lines(rows)
+                if index + 1 < len(groups) and groups[index + 1][0] == "tbody":
                     body = groups[index + 1][1]
                     count = 0
                     for row in body:
-                        filled = [cell for cell in row if text(cell).strip()]
-                        if not filled or len(filled) == len(row) or any(cell_border(c, "t") for c in row):
-                            break
-                        if not all(c.has("ltx_th_column") or c.attrs.get("scope") == "col" for c in filled):
+                        filled = [cell for cell in row.cells if plain(cell.html).strip()]
+                        if (not filled or len(filled) == len(row.cells) or any(c.top_rule for c in row.cells)
+                                or any(c.scope != "col" for c in filled)):
                             break
                         count += 1
-                    if count:
-                        combined = self.header_rows(rows + body[:count])
-                        if len(combined) == 1:
-                            head = combined
-                            del body[:count]
-                parts.append(render_table_head(head or self.header_rows(rows)))
+                    if count and len(combined := header_lines(rows + body[:count])) == 1:
+                        head = combined
+                        del body[:count]
+                parts.append(render_table_head(head))
                 continue
-            if not rows:
-                continue
-            parts.append("<tbody>")
+
+            parts.append(f"<{tag}>")
+            span_end = 0
             for i, row in enumerate(rows):
-                border = all(cell_border(cell, "t") for cell in row)
-                if i and border:
+                # Splitting a tbody clips every active rowspan at the boundary.
+                rule = row.cells[0].top_rule
+                divider = rule and all(c.top_rule == rule for c in row.cells) and i >= span_end
+                if divider and i and tag == "tbody":
                     parts.append("</tbody><tbody>")
-                parts.append('<tr class="group-divider">' if border else "<tr>")
-                for node in row:
-                    cell = self.table_cell(node)
-                    scope = None
-                    if node.tag == "th":
-                        if node.has("ltx_th_column"):
-                            scope = "colgroup" if cell.colspan > 1 else "col"
-                        else:
-                            scope = "rowgroup" if cell.rowspan > 1 else "row"
-                    parts.append(cell.render(scope))
+                if divider:
+                    row.classes.add("dashed-divider" if rule == "dashed" else "group-divider")
+                parts.append(row.open_tag())
+                for cell in row.cells:
+                    if divider:
+                        cell.top_rule = ""
+                    parts.append(cell.render())
+                    span_end = max(span_end, i + cell.rowspan)
                 parts.append("</tr>")
-            parts.append("</tbody>")
+            parts.append(f"</{tag}>")
         return "".join(parts) + "</table>"
 
-    def header_rows(self, rows):
-        grid, occupied = [], {}
-        for i, row in enumerate(rows):
-            column, line = 0, []
-            for node in row:
-                while occupied.get(column, 0) > i:
+    def table_rows(self, nodes):
+        rows = []
+        physical_spans, logical_spans = {}, {}
+        decorations = {}
+        for physical, row in enumerate(nodes):
+            cells = [c for c in row.elements() if c.tag in {"th", "td"} or c.has("ltx_td")]
+            if not cells:
+                continue
+            positioned = []
+            column = 0
+            for node in cells:
+                while physical_spans.get(column, 0) > physical:
                     column += 1
-                cell = self.table_cell(node)
-                cell.start = column
-                if cell.rowspan > 1:
-                    occupied.update({j: i + cell.rowspan for j in range(column, column + cell.colspan)})
-                column += cell.colspan
-                line.append(cell)
-            grid.append(line)
+                width, height = cell_span(node, "colspan"), cell_span(node, "rowspan")
+                positioned.append((column, width, node))
+                if height > 1:
+                    physical_spans.update({j: physical + height for j in range(column, column + width)})
+                column += width
 
-        ruled = False
-        for i in range(1, len(rows)):
-            # A cmidrule can be encoded below the parent or above its children.
-            upper, lower = rows[i - 1], rows[i]
-            if any(cell_border(c, "b") for c in upper) or any(cell_border(c, "t") for c in lower):
-                ruled = True
-                ruled_columns = {j for node, cell in zip(lower, grid[i]) if cell_border(node, "t")
-                                 for j in range(cell.start, cell.start + cell.colspan)}
-                covered = []
-                for node, cell in zip(upper, grid[i - 1]):
-                    columns = range(cell.start, cell.start + cell.colspan)
-                    if cell.rowspan == 1 and (cell_border(node, "b") or ruled_columns.issuperset(columns)):
-                        covered.append(cell)
-                for cell in covered:
-                    if len(covered) < len(upper) or cell.colspan > 1:
-                        cell.partial_rule = True
-        return grid if ruled else merge_header_lines(grid)
+            # A TeX leader can occupy a separate alignment row. Carry its paint
+            # to the covered columns of the next data row.
+            empty_span = (len(cells) == 1 and positioned[0][1] > 1
+                          and cell_span(cells[0], "rowspan") == 1
+                          and not background_color(cells[0]) and not background_color(row)
+                          and not any(cell_border(cells[0], side) for side in ("t", "b")))
+            leader_row = any(c.first("ltx_leader") or c.first("ltx_leaderfill") for c in cells)
+            if (empty_span or leader_row) and all(layout_only(c) for c in cells):
+                for start, width, node in positioned:
+                    rule = node.first("ltx_rule")
+                    if rule is None:
+                        continue
+                    if rule.has("ltx_leader") and re.fullmatch(r"0(?:\.0+)?(?:pt|px)?", style_value(rule, "height")):
+                        decoration = {"background": background_color(rule)}
+                    else:
+                        decoration = {"top_rule": "dashed" if node.first("ltx_leaderfill") else "solid"}
+                    for j in range(start, start + width):
+                        decorations.setdefault(j, {}).update(decoration)
+                continue
+
+            line = []
+            for start, width, node in positioned:
+                # Oxide counted the decorative row and may have emitted a
+                # placeholder for a multirow label that still covers this cell.
+                if logical_spans.get(start, 0) > len(rows) and not list(node.elements()) and not text(node).strip():
+                    continue
+                cell = self.table_cell(node)
+                cell.start = start
+                cell.background = background_color(node)
+                paint = decorations.get(start, {})
+                if all(decorations.get(j, {}) == paint for j in range(start, start + width)):
+                    cell.background = cell.background or paint.get("background", "")
+                    cell.top_rule = paint.get("top_rule", cell.top_rule)
+                if cell.rowspan > 1:
+                    logical_spans.update({j: len(rows) + cell.rowspan for j in range(start, start + width)})
+                line.append(cell)
+            if line:
+                rows.append(TableRow(line, background_color(row)))
+            decorations.clear()
+        return rows
 
     def table_cell(self, node):
-        align = "metric" if node.has("ltx_align_right") else "center" if node.has("ltx_align_center") else "text"
+        align = horizontal_alignment(node)
         # Oxide 0.8 leaves an undefined makecell marker before the rendered lines.
         children = list(node.children)
         for i, child in enumerate(children):
@@ -826,44 +878,50 @@ class Adapter:
                 children[i] = ""
                 if i + 1 < len(children) and isinstance(children[i + 1], str):
                     children[i + 1] = re.sub(r"^\s*\[[tcbrl ]*\]", "", children[i + 1])
-        content = self.contents(Node(node.tag, node.attrs, children)).replace("<br>", "<br/> ")
-        scope = node.attrs.get("scope")
-        return TableCell(0, cell_span(node, "colspan"), cell_span(node, "rowspan"), align,
-                         content, partial_rule=node.has("partial-rule"),
-                         scope=scope if node.tag == "th" and scope in {"row", "rowgroup", "col", "colgroup"} else None)
+        content = "".join(self.inline(child, table=True) for child in children).strip().replace("<br>", "<br/> ")
+        scope = node.attrs.get("scope") if node.tag == "th" else None
+        width, height = cell_span(node, "colspan"), cell_span(node, "rowspan")
+        if node.tag == "th" and scope not in {"row", "col", "rowgroup", "colgroup"}:
+            scope = ("colgroup" if width > 1 else "col") if node.has("ltx_th_column") else (
+                "rowgroup" if height > 1 else "row")
+        return TableCell(0, width, height, align, content, partial_rule=node.has("partial-rule"),
+                         scope=scope, top_rule=cell_border(node, "t"), bottom_rule=cell_border(node, "b"))
 
 
-def table_groups(node):
-    groups = []
-    loose = []
-    for child in node.elements():
-        if child.tag in {"thead", "tbody", "tfoot"}:
-            groups.append((child.tag, table_rows(child.elements())))
-        elif child.tag == "tr" or child.has("ltx_tr"):
-            loose.append(child)
-    if loose:
-        rows = table_rows(loose)
-        boundary = next((i for i, row in enumerate(rows)
-                         if not all(c.tag == "th" or c.has("ltx_th_column") for c in row)), len(rows))
-        if boundary:
-            groups.append(("thead", rows[:boundary]))
-        if boundary < len(rows):
-            groups.append(("tbody", rows[boundary:]))
-
-    # Oxide sometimes puts even a ruled group with spanning labels in tbody.
-    if groups and groups[0][0] == "tbody" and has_grouped_heading(groups[0][1]):
-        rows = groups[0][1]
-        groups[:1] = [("thead", rows[:2]), ("tbody", rows[2:])]
-    return groups
+def layout_only(node):
+    return (not text(node).strip() and all(c.tag == "span" for c in node.descendants()))
 
 
-def table_rows(nodes):
-    return [cells for row in nodes if (cells := [c for c in row.elements()
-                                                if c.tag in {"th", "td"} or c.has("ltx_td")])]
+def style_value(node, key):
+    for declaration in reversed(node.attrs.get("style", "").split(";")):
+        prop, _, value = declaration.partition(":")
+        if prop.strip() == key:
+            return value.strip()
+    return ""
+
+
+def background_color(node):
+    return css_color(style_value(node, "background-color") or style_value(node, "--ltx-bg-color")
+                     or node.attrs.get("bgcolor", "") or node.attrs.get("backgroundcolor", "")
+                     or node.attrs.get("background-color", ""))
+
+
+def horizontal_alignment(node):
+    names = {"left": "text", "center": "center", "right": "metric"}
+    explicit = style_value(node, "text-align") or node.attrs.get("align")
+    if explicit in names:
+        return names[explicit]
+    return next((align for name, align in names.items() if node.has("ltx_align_" + name)), "")
 
 
 def cell_border(cell, side):
-    return cell.has(f"ltx_border_{side}") or cell.has(f"ltx_border_{side * 2}")
+    edge = "top" if side == "t" else "bottom"
+    style = style_value(cell, f"border-{edge}-style") or style_value(cell, f"border-{edge}")
+    if cell.has(f"ltx_border_{side}_dashed") or "dashed" in style.split():
+        return "dashed"
+    if cell.has(f"ltx_border_{side}") or cell.has(f"ltx_border_{side * 2}") or "solid" in style.split():
+        return "solid"
+    return ""
 
 
 def cell_span(cell, key):
@@ -873,25 +931,46 @@ def cell_span(cell, key):
     return int(value) if re.fullmatch(r"[1-9][0-9]{0,3}", value) else 1
 
 
-def has_grouped_heading(rows):
-    if len(rows) < 3:
-        return False
-    parents, children, data = rows[:3]
-    # Match ruled subcolumns to their spanning label. A full-width body separator
-    # or a row group that extends into the data does not establish a header.
-    if not all(cell_border(c, "t") for c in parents + data):
-        return False
-    if any(cell_span(c, "rowspan") > 2 for c in parents):
-        return False
-    expected_rules = []
-    for parent in parents:
-        if cell_span(parent, "rowspan") == 1:
-            width = cell_span(parent, "colspan")
-            expected_rules.extend([width > 1] * width)
-    partial = len(expected_rules) < sum(cell_span(c, "colspan") for c in parents) or not all(expected_rules)
-    return (partial and any(expected_rules) and expected_rules == [cell_border(c, "t") for c in children]
-            and all(cell_span(c, "colspan") == cell_span(c, "rowspan") == 1
-                    and not c.has("ltx_th_row") for c in children))
+def ruled_header_count(rows):
+    grid = [row.cells for row in rows]
+    span_end = 0
+    for i, (upper, lower) in enumerate(zip(grid, grid[1:]), 1):
+        span_end = max(span_end, i - 1 + max(c.rowspan for c in upper))
+        # A spanning heading is subdivided when a child starts inside its span.
+        child_starts = {c.start for c in lower}
+        subdivided = any(c.rowspan == 1 and any(c.start < j < c.start + c.colspan for j in child_starts)
+                         for c in upper if c.colspan > 1)
+        full = all(c.bottom_rule == "solid" for c in upper) or all(c.top_rule == "solid" for c in lower)
+        if full and span_end <= i:
+            # Adjacent cmidrules can cover every column. Look for the closing
+            # rule below the subheadings before committing to the longer header.
+            if not (subdivided and i + 1 < len(rows) and (
+                    all(c.bottom_rule == "solid" for c in lower) or all(c.top_rule == "solid" for c in grid[i + 1]))):
+                return i
+        if not subdivided:
+            break
+    return 0
+
+
+def header_lines(rows):
+    ruled = False
+    grid = []
+    for row in rows:
+        cells = []
+        for cell in row.cells:
+            scope = cell.scope if cell.scope in {"col", "colgroup"} else None
+            cells.append(replace(cell, top_rule="", bottom_rule="", scope=scope))
+        grid.append(replace(row, cells=cells))
+    for i in range(len(rows) - 1):
+        upper, lower = rows[i].cells, rows[i + 1].cells
+        columns = {j for c in lower if c.top_rule for j in range(c.start, c.start + c.colspan)}
+        if columns or any(c.bottom_rule for c in upper):
+            ruled = True
+            for source, cell in zip(upper, grid[i].cells):
+                if source.rowspan == 1 and (source.bottom_rule or
+                        columns.issuperset(range(cell.start, cell.start + cell.colspan))):
+                    cell.partial_rule = True
+    return grid if ruled else merge_header_lines(grid)
 
 
 def convert(binary, args, directory, cwd, stage, warnings):

@@ -153,6 +153,90 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(cell.get("class"), "metric")
         self.assertEqual("".join(grid.find("./thead/tr/th[2]").itertext()), "Second Label")
 
+    def test_single_header_partial_band_and_rowspan_placeholders(self):
+        grid = self.table("""
+            <tbody><tr><th class="ltx_border_tt ltx_th_row">Series</th>
+            <td class="ltx_border_tt" align="center">Time</td><td class="ltx_border_tt" align="right">Value</td></tr>
+            <tr><th class="ltx_border_t" rowspan="2">A</th><td class="ltx_border_t">1</td>
+            <td class="ltx_border_t">2</td></tr>
+            <tr><th colspan="2"><span class="ltx_rule ltx_leader"
+            style="height:0pt;--ltx-bg-color:#daeaff">&nbsp;</span></th></tr>
+            <tr><th></th><td>3</td><td style="background-color:#eee">4</td></tr>
+            <tr><th colspan="3"></th></tr>
+            <tr><td colspan="3"><span class="ltx_leaderfill"><span class="ltx_rule"></span></span></td></tr>
+            <tr><th>B</th><td>5</td><td>6</td></tr>
+            <tr><td></td><td></td><td></td></tr></tbody>""")
+        self.assertEqual([(c.get("scope"), c.get("class")) for c in grid.find("./thead/tr")],
+                         [("col", "text"), ("col", "center"), ("col", "metric")])
+        first, shaded, divided, blank = grid.findall("./tbody/tr")
+        self.assertEqual(first[0].get("rowspan"), "2")
+        self.assertIsNone(first[0].get("style"))
+        self.assertEqual([(c.text, c.get("style")) for c in shaded],
+                         [("3", "--table-fill:#daeaff"), ("4", "--table-fill:#eee")])
+        self.assertEqual(divided.get("class"), "dashed-divider")
+        self.assertEqual(len(blank), 3)
+
+    def test_explicit_alignment_and_partial_body_rules(self):
+        grid = self.table("""
+            <thead><tr bgcolor="pink"><th colspan="2" style="text-align:left">Label</th>
+            <th align="right">Count</th></tr></thead>
+            <tbody><tr><td>A</td><td>B</td><td>C</td></tr>
+            <tr><td>X</td><td class="ltx_border_t">Y</td><td class="ltx_border_t">Z</td></tr>
+            <tr><td colspan="3" style="background-color:url(bad)">Other</td></tr></tbody>
+            <tfoot><tr><td colspan="3">Notes</td></tr></tfoot>""")
+        heading = grid.find("./thead/tr/th")
+        self.assertEqual((heading.get("scope"), heading.get("class")), ("colgroup", "text"))
+        self.assertEqual(grid.find("./thead/tr").get("style"), "--table-fill:pink")
+        self.assertEqual([c.get("class") for c in grid.findall("./tbody/tr")[1]],
+                         ["text", "text solid-top", "text solid-top"])
+        self.assertIsNone(grid.find("./tbody/tr/td[@colspan]").get("style"))
+        self.assertEqual(grid.findtext("./tfoot/tr/td"), "Notes")
+
+    def test_caption_removes_only_initial_breaks(self):
+        source = FIXTURE.read_text().replace("Measurements.</figcaption>",
+                                             "<br><br>Measurements.<br>Units.</figcaption>")
+        converter = adapter.Adapter(self.config, self.root, {}, {}, {})
+        paper = converter.render(source)
+        self.assertEqual(next(b["caption"] for b in paper["blocks"] if b["type"] == "table"),
+                         "Measurements.<br>Units.")
+
+    @unittest.skipUnless(adapter.find_binary(), "LaTeXML-oxide is optional")
+    def test_live_ruled_and_shaded_tabular_star(self):
+        self.tex.write_text(r"""
+            \documentclass{article}
+            \usepackage{booktabs,multirow}
+            \usepackage[table]{xcolor}
+            \begin{document}
+            \begin{table}\caption{Grouped observations.}
+            \begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}lcr}
+            \toprule
+             & \multicolumn{2}{c}{Readings} \\
+            \cmidrule(lr){2-3}
+            Name & Mean & Count \\
+            \midrule
+            \rowcolor{blue!10} Alpha & \cellcolor{red!20} 2 & \makebox[30pt][r]{4\phantom{ (a)}} \\
+            \midrule
+            Beta & 5 & \makebox[30pt][r]{7\hphantom{ (b)}} \\
+            \noalign{\vskip 2pt\hbox to\columnwidth{\xleaders\hbox{\rule{3pt}{0.4pt}\hskip 2pt}\hfill}\vskip 2pt}
+            Gamma & 9 & 1 \\
+            \bottomrule
+            \end{tabular*}\end{table}
+            \end{document}
+        """)
+        paper, _ = adapter.build(self.config, adapter.find_binary())
+        grid = ElementTree.fromstring(next(b["html"] for b in paper["blocks"] if b["type"] == "table"))
+        upper, lower = grid.findall("./thead/tr")
+        self.assertEqual((upper[1].get("scope"), upper[1].get("class")), ("colgroup", "center partial-rule"))
+        self.assertEqual([c.get("class") for c in lower], ["text", "center", "metric"])
+        first, second, third = grid.findall("./tbody/tr")
+        self.assertEqual(first.get("style"), "--table-fill:#E6E6FF")
+        self.assertEqual([c.get("style") for c in first], [None, "--table-fill:#FFCCCC", None])
+        self.assertEqual((second.get("class"), third.get("class")), ("group-divider", "dashed-divider"))
+        for row, label in [(first, " (a)"), (second, " (b)")]:
+            box = row[-1].find("span")
+            self.assertEqual((box.get("class"), box.get("style")), ("tex-box metric", "width:30.0pt"))
+            self.assertEqual((box[0].get("aria-hidden"), box[0].text), ("true", label))
+
     def test_normalizes_package_commands_for_katex(self):
         source = r"\quantity{y \middle| \qty(x)}+\order{n}+{\color[rgb]{1,0,0.5}\mbox{A}}"
         self.assertEqual(adapter.normalize_math(source),

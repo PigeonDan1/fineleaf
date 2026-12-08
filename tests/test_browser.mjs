@@ -569,6 +569,44 @@ async function checkLanding(start) {
   console.log(`PASS static landing 1440×900 and 390×844: warm paper, hero navigation, prompt copy, centered showcase, ${served} videos served, ${played} HD videos played, no horizontal overflow`);
 }
 
+async function checkTableStyles(page) {
+  const table = String.raw`\begin{tabular}{lcr}
+    \toprule Name & \multicolumn{2}{l}{Values} \\
+    \cmidrule{2-3} & Mean & Count \\
+    \midrule \rowcolor{blue!10} A & 2 & 4\phantom{ units} \\
+    \midrule B & 5 & 6 \\
+    \hdashline C & 7 & 8 \\
+    \end{tabular}`;
+  const {stdout} = await runFile('python3', ['-c', [
+    'from pathlib import Path',
+    'from latex_parser import Parser',
+    'import sys',
+    'print(Parser({}, Path("main.tex"), "", Path("."), [], None, None).table(sys.argv[1]))',
+  ].join('\n'), table], {cwd:new URL('../src/cli/', import.meta.url)});
+  const styles = await page.evaluate(markup => {
+    const fixture = document.createElement('div');
+    fixture.innerHTML = markup;
+    document.body.append(fixture);
+    const style = selector => getComputedStyle(fixture.querySelector(selector));
+    const phantom = fixture.querySelector('.tex-phantom');
+    const result = {
+      align: ['[scope="colgroup"]', 'tbody .center', 'tbody .metric'].map(s => style(s).textAlign),
+      rules: [style('thead').borderBottomStyle, style('.group-divider').borderTopStyle,
+        style('.dashed-divider').borderTopStyle],
+      partial: style('.partial-rule').backgroundImage,
+      fill: style('.shaded').backgroundColor,
+      phantom: [getComputedStyle(phantom).visibility, phantom.getBoundingClientRect().width > 0],
+    };
+    fixture.remove();
+    return result;
+  }, stdout);
+  assert.deepEqual(styles.align, ['left', 'center', 'right']);
+  assert.deepEqual(styles.rules, ['solid', 'solid', 'dashed']);
+  assert.match(styles.partial, /linear-gradient/);
+  assert.notEqual(styles.fill, 'rgba(0, 0, 0, 0)');
+  assert.deepEqual(styles.phantom, ['hidden', true]);
+}
+
 async function checkPaperStructure(page) {
   for (let number = 1; number <= 4; number++) {
     const table = `#table-${number} table.academic-table`;
@@ -2304,6 +2342,7 @@ try {
       assert.deepEqual(anchored, []);
       await checkMath(page);
       await checkPaperStructure(page);
+      await checkTableStyles(page);
       await checkSeededQuotes(page);
       await checkFlushPopover(page, 'demo 1440x900');
       await textIs(page, '#flush-badge', '5');
