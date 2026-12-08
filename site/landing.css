@@ -73,6 +73,48 @@ a { color: inherit; }
   transition: color 0.16s var(--ease);
 }
 .nav-link:hover { color: var(--fg); }
+.nav-github-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+  color: var(--fg);
+  font-size: 13px;
+  font-weight: 550;
+  text-decoration: none;
+  overflow: hidden;
+  transition: border-color 0.16s var(--ease), box-shadow 0.16s var(--ease), transform 0.16s var(--ease);
+}
+.nav-github-pill:hover {
+  border-color: #94a3b8;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
+  transform: translateY(-0.5px);
+}
+.nav-github-pill .gh-star-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  height: 100%;
+}
+.nav-github-pill .gh-star-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 9px;
+  height: 100%;
+  background: #f8f8f5;
+  border-left: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: #334155;
+}
+.nav-github-pill .gh-star-count[hidden] { display: none; }
+.nav-github-pill .gh-star-icon { color: #d97706; flex: none; }
 
 /* Hero with Editorial Hairline Grid */
 .hero {
@@ -482,6 +524,7 @@ a { color: inherit; }
 }
 @media (max-width: 540px) {
   .container { width: calc(100% - 24px); }
+  .nav-actions { gap: 12px; }
   .hero-action-stack, .hero-actions-primary { width: 100%; }
   .hero-cta, .hero-secondary { width: 100%; }
   .wf-node { justify-content: flex-start; font-size: 13px; padding: 10px 12px; }

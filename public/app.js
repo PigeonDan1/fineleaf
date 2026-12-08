@@ -2728,12 +2728,44 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     }
   });
 
+  async function loadDemoGithubStars() {
+    const wrap = $('demo-github-stars');
+    const num = wrap?.querySelector('.gh-star-num');
+    if (!wrap || !num) return;
+    const show = count => {
+      if (!Number.isInteger(count) || count < 0) return;
+      num.textContent = count >= 1000 ? `${(count / 1000).toFixed(1).replace(/\.0$/, '')}k` : String(count);
+      wrap.hidden = false;
+    };
+    const cacheKey = 'fineleaf_gh_stars_v1';
+    try {
+      const cached = JSON.parse(sessionStorage.getItem(cacheKey) || 'null');
+      if (cached && Number.isFinite(cached.at) && Date.now() - cached.at < 600000) {
+        show(cached.count);
+        return;
+      }
+    } catch {}
+    if (location.protocol !== 'https:') return;
+    try {
+      const res = await fetch('https://api.github.com/repos/whk-sjtu/fineleaf', {
+        headers: { Accept: 'application/vnd.github+json' },
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Number.isInteger(data?.stargazers_count)) {
+        show(data.stargazers_count);
+        try { sessionStorage.setItem(cacheKey, JSON.stringify({ count: data.stargazers_count, at: Date.now() })); } catch {}
+      }
+    } catch {}
+  }
+
   async function boot() {
     try {
       config = await api('./api/config');
       await initializeLanguage(config, demo);
       updatePaperMetadata();
       $('demo-ribbon').hidden = !demo;
+      if (demo) loadDemoGithubStars();
       if (auth?.authMode !== config.authMode) saveAuth(null);
       if ((config.authMode === 'none' || (demo && !shareCode)) && !auth) await signIn('guest', {});
       if (auth) {

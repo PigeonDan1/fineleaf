@@ -59,7 +59,7 @@ Typography:
    - **Confirmation Popover (`#flush-dialog.flush-popover`)**: Non-modal viewport-clamped popover anchored directly beneath `#btn-flush`, with two-step note entry / cancellation, outside-click dismissal, and `Escape` focus restoration.
 3. **Optional Demo Ribbon (`34px` slim bar, visible only when `window.FINELEAF_DEMO === true`)**:
    - Left: `DEMO` badge.
-   - Right: `← Overview` link (`../`), `Reset Demo` button, and `GitHub` link.
+   - Right: `← Overview` link (`../`), `Reset Demo` button, and restrained `#demo-github-link` (`GitHub` split pill showing cached/HTTPS live GitHub star count `#demo-github-stars` when reachable, silently hidden otherwise).
 4. **Resizers & Overlay Scrollbars**:
    - Overleaf-style `7px` draggable splitters between visible panes (double-click or `Home` resets defaults).
    - Zero-layout-width translucent overlay scrollbars (`.scroll-thumb`) on TOC, PDF, Paper, and Margin Notes.
@@ -100,7 +100,7 @@ When `author.type === 'ai'`, `.cc-author-ai` renders an inline geometric vendor 
 
 Applies the deep minimalist principles of `t3.codes` and `orca.dev` (radical signal-to-noise restraint, product-as-hero, visual continuity with the application itself) on Fineleaf's own editorial material palette rather than copying dark mode:
 1. **Warm Editorial Canvas (`#F6F5F1`)**: Light-mode canvas matching the real workspace shell, overlaid with a subtle `48px × 48px` radially masked hairline architectural grid (`rgba(15, 23, 42, 0.04)`) and soft cobalt highlight, framing a pure crisp `#FFFFFF` elevated showcase bezel with realistic paper-desk depth shadow.
-2. **Minimal Header**: Light-mode Fineleaf emblem + wordmark (`Fineleaf`), `GitHub` link, and `Live Demo` link.
+2. **Minimal Header**: Light-mode Fineleaf emblem + wordmark (`Fineleaf`), restrained `GitHub` split pill (`#nav-github-link`, showing live GitHub star count `#nav-github-stars` on HTTPS when reachable), and `Live Demo` link.
 3. **Hero & 3-Button Hierarchy**: Tightly tracked H1 (`Threaded review for human–agent paper polishing.`), 1-sentence subtitle folding in open-source (MIT) & self-hosted positioning, and a balanced two-row action stack:
    - Row 1 (Primary Action Pair): `[Fineleaf logo] Live Demo →` (`#0F172A` editorial ink shifting smoothly to cobalt `#2563EB` on hover) paired cleanly beside `[🤖] Deploy via Agent` (crisp sheet white `#FFFFFF` with `#D5D3C9` hairline border, scrolling to `#deploy-agent`).
    - Row 2 (Quiet Tertiary Link): `[GitHub Octocat] View on GitHub ↗` muted borderless pill centered directly underneath.

@@ -525,6 +525,11 @@ async function checkLanding(start) {
       await page.locator('#agent-prompt').textContent());
 
     const githubUrl = 'https://github.com/whk-sjtu/fineleaf';
+    const navGithubLink = page.locator('#nav-github-link');
+    await visible(page, '#nav-github-link');
+    assert.equal(await navGithubLink.getAttribute('href'), githubUrl);
+    assert.equal(await page.locator('#nav-github-stars').isVisible(), false);
+
     const githubLink = page.locator('a.hero-github');
     assert.equal(await githubLink.getAttribute('href'), githubUrl);
     await page.context().route(githubUrl, route => route.fulfill({status:200, body:'Fineleaf repository'}));
@@ -533,6 +538,12 @@ async function checkLanding(start) {
     const github = await popup;
     await github.waitForURL(githubUrl);
     await github.close();
+
+    await page.evaluate(() => sessionStorage.setItem('fineleaf_gh_stars_v1', JSON.stringify({count:1240, at:Date.now()})));
+    await page.reload();
+    await visible(page, '#nav-github-stars');
+    await textIs(page, '#nav-github-stars .gh-star-num', '1.2k');
+    await noOverflow(page);
 
     if (verifyDir) {
       await page.locator('[data-step="1"]').click();
@@ -547,6 +558,12 @@ async function checkLanding(start) {
     await openLanding(page);
     await visible(page, demoLink);
     await visible(page, '[data-step="3"]');
+    assert.equal(await page.locator('#nav-github-stars').isVisible(), false);
+    await page.evaluate(() => sessionStorage.setItem('fineleaf_gh_stars_v1', JSON.stringify({count:1240, at:Date.now()})));
+    await page.reload();
+    await visible(page, '#nav-github-stars');
+    await textIs(page, '#nav-github-stars .gh-star-num', '1.2k');
+    await noOverflow(page);
     if (verifyDir) await page.screenshot({path:join(verifyDir, 'landing-390.png'), fullPage:true});
   }, {viewport:{width:390, height:844}, workflowMediaPrefix});
   console.log(`PASS static landing 1440×900 and 390×844: warm paper, hero navigation, prompt copy, centered showcase, ${served} videos served, ${played} HD videos played, no horizontal overflow`);
@@ -2370,6 +2387,21 @@ try {
       await checkSuggestionHeaderRow(page, 'd-eq-1', 'r-eq-1', {checkNoTruncate:true, label:'demo 1440x900 ZH r-eq-1'});
       await page.locator('#btn-lang').click();
       await textIs(page, '#btn-toggle-notes', 'Notes');
+
+      await visible(page, '#demo-github-link');
+      assert.equal(await page.locator('#demo-github-link').getAttribute('href'), 'https://github.com/whk-sjtu/fineleaf');
+      assert.equal(await page.locator('#demo-github-stars').isVisible(), false);
+      await page.evaluate(() => sessionStorage.setItem('fineleaf_gh_stars_v1', JSON.stringify({count:42, at:Date.now()})));
+      await page.reload();
+      await visible(page, '#demo-github-stars');
+      await textIs(page, '#demo-github-stars .gh-star-num', '42');
+      await page.locator('#btn-lang').click();
+      await textIs(page, '#btn-toggle-notes', '批注');
+      await textIs(page, '#demo-github-stars .gh-star-num', '42');
+      assert.equal(await page.locator('#demo-github-link svg').count(), 2);
+      await page.locator('#btn-lang').click();
+      await textIs(page, '#btn-toggle-notes', 'Notes');
+      await page.evaluate(() => sessionStorage.removeItem('fineleaf_gh_stars_v1'));
       await page.locator('#demo-reset-btn').click();
       await textIs(page, '#toast', 'Demo restored');
       await countIs(page, '.comment-card', 5);
@@ -2574,6 +2606,11 @@ try {
 
     for (const [width, height] of [[1280,800], [1024,768], [900,700], [390,844]]) {
       await checkedPage(async page => {
+        if (width === 390) {
+          await page.addInitScript(() => {
+            sessionStorage.setItem('fineleaf_gh_stars_v1', JSON.stringify({count:1240, at:Date.now()}));
+          });
+        }
         await page.goto(start + 'demo/');
         await visible(page, '#paper-stage');
         if (width === 1280) {
@@ -2581,6 +2618,9 @@ try {
           await checkMenuViewportBounds(page, 'demo 1280x800');
         }
         if (width === 390) {
+          await visible(page, '#demo-github-stars');
+          await textIs(page, '#demo-github-stars .gh-star-num', '1.2k');
+          await noOverflow(page, workspace);
           await checkMenuViewportBounds(page, 'demo 390x844');
         }
         if (width > 900) {
