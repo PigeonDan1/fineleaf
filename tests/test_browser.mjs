@@ -1200,7 +1200,7 @@ try {
       await closeUserMenu(page);
       assert.equal(await page.locator('html').getAttribute('lang'), 'zh-CN');
       await page.locator('#btn-lang').click();
-      await textIs(page, '#btn-toggle-text', 'Text');
+      await textIs(page, '#btn-toggle-text', 'HTML');
 
       await page.goto(origin + '/?panes=pdf,text');
       await visible(page, '#pdf-pages canvas');

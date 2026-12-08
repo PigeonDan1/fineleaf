@@ -45,7 +45,7 @@ Typography:
 ## 4-Pane Workspace & Controls
 
 1. **Topbar (`52px` sticky symmetric 3-column grid above `1020px`)**:
-   - **Left**: Compact segmented pane toggles (`[TOC | PDF | Text | Notes]`) + `#sync-error` indicator (hidden when healthy).
+   - **Left**: Compact segmented pane toggles (`[TOC | PDF | HTML | Notes]`) + `#sync-error` indicator (hidden when healthy).
    - **Center**: Status filter pill group (`[All | Open | Accepted | Dismissed]` with live counts), centered symmetrically across the full topbar width.
    - **Right**:
      - `#btn-history`: Clean clock-history icon button (`title="Revision History"`).

@@ -97,7 +97,7 @@ See [docs/workflow.md](./docs/workflow.md) for details.
 
 ## Key Features
 
-- **4-Pane Synchronized Workspace** — Independently toggle and resize **TOC · PDF · Text · Notes**, with bidirectional scrolling between text and single- or two-column compiled PDFs.
+- **4-Pane Synchronized Workspace** — Independently toggle and resize **TOC · PDF · HTML · Notes**, with bidirectional scrolling between HTML and single- or two-column compiled PDFs.
 - **Threaded Human–Agent Review** — Multi-turn discussions anchored to exact text spans, with inline KaTeX previewing and model-agnostic attribution.
 - **Generic LaTeX & PDF Pipeline** — Expands `\input`/`\include` and preamble macros, handles equations, `booktabs`/`tabularx` tables, `.bib`/`.bbl` citations, `.aux` references, and `.pdf` figure rasterization.
 - **Flexible Deployment & Auth** — Supports Owner, Author, and Reviewer roles through `none`, `passcode`, or `accounts` (salted `PBKDF2-SHA256` database login) across Node 24, Cloudflare Workers + D1, ChatGPT Sites, and Docker, with bilingual **EN / 中文** UI and `db-export`/`db-import` snapshots.

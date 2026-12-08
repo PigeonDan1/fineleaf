@@ -27,7 +27,7 @@ Each annotation in Fineleaf is a self-contained revision thread anchored to an e
 
 ## 2. Synchronized Reading & Layout Sharing
 
-- **4 Independent Panes**: Toggle **TOC**, **PDF**, **Text**, and **Notes** in the top bar (PDF and Text cannot both be hidden).
+- **4 Independent Panes**: Toggle **TOC**, **PDF**, **HTML**, and **Notes** in the top bar (PDF and HTML cannot both be hidden).
 - **Bidirectional PDF Sync**: When both PDF and Text are visible, scrolling either pane smoothly aligns the other. Current visible paragraphs, equations, and on-screen figures/tables are highlighted in restrained cobalt on the PDF canvas.
 - **Shareable URLs (`?panes=...`)**: Toggling panes updates the browser URL via `history.replaceState` (e.g. `?panes=pdf,text,comments`). Share that link with co-authors — even first-time visitors who must pass login will land directly on your chosen pane configuration.
 - **Footnote Popover Annotations**: Hover or click any footnote marker to pin its popover, then highlight text directly inside the popover to start a thread.
