@@ -7,6 +7,7 @@ import { applyHumanAvatar, buildAuthorMarkup } from './avatars.mjs';
 import { createMenu } from './menu.mjs';
 import { canDeleteEntry, canEditEntry, canManageWorkspace, canResolveThreads, parseShareFragment } from './core/roles.mjs';
 import { applyTranslations, bindTranslation, currentLanguage, errorMessage, initializeLanguage, t, toggleLanguage } from './i18n.mjs';
+import { initializeTheme } from './theme.mjs';
 (() => {
   'use strict';
 
@@ -2578,7 +2579,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
           </div>
           ${c.quote ? `<div class="diff-old">${renderLatexInlineText(c.quote)}</div>` : ''}
           ${info?.isDelete
-            ? `<div style="color:#b91c1c;font-weight:600;margin-top:4px;">${t('deleteSentence')}</div>`
+            ? `<div class="diff-deleted">${t('deleteSentence')}</div>`
             : `<div class="diff-new">${renderLatexInlineText(info?.text || '')}</div>`}
         </div>`;
     }).join('');
@@ -2606,7 +2607,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
             <span>${escapeHtml(e.actor?.name || '')} · ${t(e.action) === e.action ? t('unknownActivity') : t(e.action)}</span>
             <span class="history-time">${formatTime(e.ts)}</span>
           </div>
-          ${e.title ? `<div style="color:#111827;">${escapeHtml(e.subsection ? `[${e.subsection}] ` : '')}${escapeHtml(e.title)}</div>` : ''}
+          ${e.title ? `<div class="history-entry-title">${escapeHtml(e.subsection ? `[${e.subsection}] ` : '')}${escapeHtml(e.title)}</div>` : ''}
           ${e.text ? `<div style="color:var(--text-muted);margin-top:2px;">${escapeHtml(e.text)}</div>` : ''}
         </div>`).join('');
       list.querySelectorAll('[data-jump]').forEach((el) => {
@@ -2702,6 +2703,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
 
   $('btn-lang').addEventListener('click', switchLanguage);
   $('auth-lang-btn').addEventListener('click', switchLanguage);
+  initializeTheme();
   $('demo-reset-btn').addEventListener('click', async event => {
     const button = event.currentTarget;
     button.disabled = true;

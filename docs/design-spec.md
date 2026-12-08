@@ -19,21 +19,32 @@
 
 ## Color System & Editorial Typography
 
-| Token | Value | Role |
-|---|---|---|
-| `--bg-canvas` | `#F6F5F1` | Warm parchment workspace background |
-| `--bg-surface` | `#FFFFFF` | Paper sheet, annotation cards, drawers |
-| `--bg-subtle` | `#F8F8F6` | Toolbar pills, reply cards, quote backgrounds |
-| `--border` | `#E6E6E1` | Hairline structural borders |
-| `--border-strong` | `#D3D3CB` | Inputs, handles, table rules |
-| `--text-main` | `#1F2328` | Primary UI & manuscript ink |
-| `--text-muted` | `#5F6670` | Secondary labels, captions, metadata |
-| `--accent` | `#2563EB` | Active selection, cobalt margin accent, links |
-| `--accept` | `#059669` | Accepted revision underline & preview card |
-| `--accept-bg` | `rgba(16, 185, 129, 0.13)` | Inline replacement preview tint |
-| `--open-amber` | `#D97706` / `#F59E0B` | Open annotation underline & card left rail |
-| `--major` | `#DC2626` | Deletion preview, error notices |
-| `--pdf-highlight` | `rgba(59, 130, 246, 0.09)` + `2px solid rgba(37, 99, 235, 0.60)` | Restrained cobalt sync box on PDF pages (distinct from table shading and comment colors) |
+Dark mode uses three surface levels above the workspace canvas. Paper, cards, and dialogs sit on `--bg-surface`. Inputs and quotes use `--bg-subtle`, and selected controls use `--bg-elevated`. Each theme also sets the browser's `color-scheme` for native controls.
+
+| Token | Light | Dark | Role |
+|---|---|---|---|
+| `--bg-canvas` | `#F6F5F1` | `#14171C` | Workspace and side rails |
+| `--bg-surface` | `#FFFFFF` | `#1B1F26` | Paper sheet, cards, drawers |
+| `--bg-subtle` | `#F8F8F6` | `#222730` | Toolbar pills, quotes, and replies |
+| `--bg-elevated` | Component-specific | `#2A303B` | Active controls and floating badges |
+| `--border` | `#E6E6E1` | `#2B313D` | Structural borders |
+| `--border-strong` | `#D3D3CB` | `#3B4352` | Inputs, handles, table rules |
+| `--text-main` | `#1F2328` | `#E6EAF0` | Primary UI text |
+| `--text-heading` | Component-specific | `#F3F5F8` | Paper, sign-in, and note titles |
+| `--text-paper` | `#1A1D21` on the sheet | `#DCE2EA` | Manuscript prose |
+| `--text-muted` | `#5F6670` | `#9AA4B2` | Secondary labels, captions, metadata |
+| `--text-light` | `#8B929C` | `#848F9F` | Timestamps and counters |
+| `--accent` | `#2563EB` | `#60A5FA` | Active selection and links |
+| `--accent-soft` | `#EFF6FF` | `rgba(96, 165, 250, 0.15)` | Selected controls |
+| `--accept` | `#059669` | `#34D399` | Accepted revision underline |
+| `--accept-bg` | `rgba(16, 185, 129, 0.13)` | `rgba(52, 211, 153, 0.14)` | Inline replacement preview |
+| `--major` | `#DC2626` | `#F87171` | Deletions and error text |
+| `--note-line` | `#6366F1` | `#818CF8` | Composer quote rule and dark footnote links |
+| `--shadow-sm` | `0 1px 3px rgba(15, 23, 42, 0.06)` | `0 1px 3px rgba(0, 0, 0, 0.32)` | Active controls |
+| `--shadow-md` | `0 6px 20px rgba(15, 23, 42, 0.09)` | `0 8px 24px rgba(0, 0, 0, 0.45)` | Floating controls |
+| `--shadow-lg` | `0 24px 60px rgba(15, 23, 42, 0.22)` | `0 24px 60px rgba(0, 0, 0, 0.65)` | Dialogs and mobile drawers |
+
+Open annotations use an amber underline and a translucent amber highlight. In dark mode, table shading blends the source color into the paper surface. Figures and their lightbox previews sit on a soft light background so thin lines and transparent artwork stay legible.
 
 Typography:
 - **Manuscript Body**: `'Source Serif 4', 'Georgia', 'TeX Gyre Pagella', 'Liberation Serif', 'Noto Serif CJK SC', serif` (self-hosted `Source Serif 4` variable WOFF2 bundled in `public/fonts/` for zero-network, cross-platform consistency)
@@ -50,6 +61,7 @@ Typography:
    - **Right**:
      - `#btn-history`: Clean clock-history icon button (`title="Revision History"`).
      - `#btn-download-pdf`: Clean download icon button (`title="Download PDF"`).
+     - `#btn-theme` switches between Light and Dark Mode. It shows the icon for the next theme and marks Dark Mode with `aria-pressed="true"`.
      - `#btn-lang`: Compact `EN / 中文` toggle button switching UI locale instantly without losing paper scroll or draft state.
      - `#collaborators`: Stacked overlapping 25px circular initials showing **other currently online collaborators** (never yourself) with deterministic pastel colors; hover or keyboard focus opens an instant viewport-clamped floating name tooltip (`#avatar-tooltip`).
      - `#user-menu-btn` (`#user-menu-wrap`): Compact user avatar + display name + chevron trigger opening a WAI-ARIA `#user-menu` popover with full identity metadata (`#user-role-badge`, `#user-mode-badge`) and mode-/role-matched actions (`Edit name` across all modes, plus `Manage Users` in `accounts` for Owner, and `Share Links` / `Sign out` in `passcode` and `accounts`). Modal workspace dialogs (`#share-links-dialog`, `#name-dialog`, `#users-dialog`) match the note editor window header style with a top-right `✕` close button (`icon-btn`), backdrop click-to-dismiss, and focus restoration.
@@ -64,6 +76,8 @@ Typography:
    - Overleaf-style `7px` draggable splitters between visible panes (double-click or `Home` resets defaults).
    - Zero-layout-width translucent overlay scrollbars (`.scroll-thumb`) on TOC, PDF, Paper, and Margin Notes.
 
+Before loading the workspace stylesheet, an inline script reads the saved theme from `fineleaf_theme_v1` and sets `data-theme` on the root element. With no saved choice, the workspace follows `prefers-color-scheme`, including changes while it is open. The theme controls save a manual choice and update their accessible labels and titles when the language changes. Reset Demo preserves the theme and PDF paper settings.
+
 ## PDF Viewer Toolbar
 
 An icon toolbar floats at the top center of the PDF viewport. It fades to 40% opacity when idle and becomes fully opaque on hover, keyboard focus, or touchscreens. The page field jumps to the entered page and scrolls Text to match when both panes are open.
@@ -72,11 +86,15 @@ Zoom is relative to the pane width. The field accepts `135`, `135%`, or `1.35` w
 
 The demo opens at 135% with the page centered and horizontal scrolling locked. Reset Demo restores these settings.
 
+In Dark Mode the PDF stage uses `#0F1115`. Adaptive paper starts with a `#1F2023` page background while PDF.js draws the canvas. The canvas uses `invert(0.895) hue-rotate(180deg) brightness(0.98) contrast(0.95)` to render dark paper and light text while retaining recognizable figure hues. The sibling sync overlay uses its own cobalt colors.
+
+The Dark Mode toolbar places `#pdf-paper-tone` after the horizontal lock. It switches to original paper with a `#F5F5F3` page background and `brightness(0.93)` on the canvas. This setting preserves the original color relationships for heatmaps and figures. The button marks original paper with `aria-pressed="true"` and saves the choice in `fineleaf_pdf_paper_v1` for the next visit.
+
 ---
 
 ## Authentication and workspace permissions
 
-The auth gate uses a centered card with the paper title and a language toggle.
+The auth gate uses a centered card with the paper title. The `#auth-theme-btn` and language toggle appear together at the top of the card.
 
 - In `none` mode, the workspace opens as Owner and offers a display-name control in the header.
 - In `passcode` mode, users enter a display name and the passcode for their role.
@@ -90,9 +108,9 @@ On startup, a `#code=` fragment fills the passcode or signup invite field and sh
 
 ## Unified Avatars & Preset AI/Agent Vendor Badges
 
-Human avatars across `#user-avatar`, `#user-menu-avatar`, `#collaborators`, thread cards (`.cc-avatar`), and `#users-dialog` share a unified `.avatar` base and a deterministic 8-tone pastel palette (`data-avatar-tone="0".."7"`) keyed by normalized display name so every person keeps the same color everywhere in the workspace.
+Human avatars across `#user-avatar`, `#user-menu-avatar`, `#collaborators`, thread cards (`.cc-avatar`), and `#users-dialog` share a unified `.avatar` base and a deterministic 8-tone palette (`data-avatar-tone="0".."7"`) keyed by normalized display name. Dark Mode uses darker fills and lighter initials in the same eight hues.
 
-When `author.type === 'ai'`, `.cc-author-ai` renders an inline geometric vendor SVG (`viewBox="0 0 24 24"`, zero external requests) on a clean transparent, borderless background in each vendor's brand color (crisp neutral dark ink `#111827` for OpenAI without a green badge), matched by `author.name` and `author.model` against 15 preset providers (`gemini`, `openai`, `claude`, `grok`, `muse`, `deepseek`, `qwen`, `kimi`, `llama`, `mistral`, `glm`, `minimax`, `doubao`, `cursor`, `copilot`) plus a `#3730a3` nib-spark `generic` fallback (`AI Reviewer`) for unrecognized agent names. Human authors never receive vendor logos.
+When `author.type === 'ai'`, `.cc-author-ai` renders an inline vendor SVG. Fineleaf matches `author.name` and `author.model` against 15 preset providers (`gemini`, `openai`, `claude`, `grok`, `muse`, `deepseek`, `qwen`, `kimi`, `llama`, `mistral`, `glm`, `minimax`, `doubao`, `cursor`, `copilot`) and uses the generic pen-nib icon for unrecognized agent names. Dark Mode gives all 16 icons brighter colors on a `#232833` chip, including `#F1F5F9` for OpenAI and Grok.
 
 ---
 

@@ -8,6 +8,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import { startServer } from '../src/adapters/node.mjs';
 import { launchChromium, serveSite, site, sitePrefix } from '../demo/browser.mjs';
+import { AI_PROVIDERS, AVATAR_TONE_COUNT } from '../public/avatars.mjs';
 
 const demoPath = join(site, 'demo');
 const verifyDir = process.env.FINELEAF_VERIFY_DIR;
@@ -63,6 +64,7 @@ async function checkedPage(run, options = {}) {
   const {
     viewport,
     hasTouch = false,
+    colorScheme = 'light',
     invalidPasscode = false,
     renameConflict = false,
     expiredNoneRename = false,
@@ -71,7 +73,7 @@ async function checkedPage(run, options = {}) {
     locale = 'en-US',
     workflowMediaPrefix,
   } = options;
-  const context = await browser.newContext({viewport, hasTouch, reducedMotion:'reduce', locale, permissions});
+  const context = await browser.newContext({viewport, hasTouch, colorScheme, reducedMotion:'reduce', locale, permissions});
   const page = await context.newPage();
   page.setDefaultTimeout(9000);
   const errors = [];
@@ -977,6 +979,223 @@ async function noOverflow(page, selectors = []) {
       .map(node => [node.id, node.className, node.getBoundingClientRect().right, getComputedStyle(node).position])) : []));
 }
 
+async function checkToggle(button, pressed, label) {
+  assert.equal(await button.getAttribute('aria-pressed'), String(pressed));
+  assert.equal(await button.getAttribute('aria-label'), label);
+  assert.equal(await button.getAttribute('title'), label);
+}
+
+async function checkTheme(page, theme) {
+  await page.waitForFunction(expected => document.documentElement.dataset.theme === expected, theme);
+  assert.equal(await page.locator('html').evaluate(el => getComputedStyle(el).colorScheme), theme);
+}
+
+async function checkDarkAuth(origin) {
+  await checkedPage(async page => {
+    await page.goto(origin + '/?lang=en');
+    await visible(page, '#auth-gate');
+    const button = page.locator('#auth-theme-btn');
+    await checkTheme(page, 'light');
+    await checkToggle(button, false, 'Switch to Dark Mode');
+    await button.click();
+    await checkTheme(page, 'dark');
+    await checkToggle(button, true, 'Switch to Light Mode');
+    await page.reload();
+    await visible(page, '#auth-gate');
+    await checkTheme(page, 'dark');
+    await checkToggle(button, true, 'Switch to Light Mode');
+    await page.locator('#auth-lang-btn').click();
+    await checkToggle(button, true, '切换到日间模式');
+    await button.press('Enter');
+    await checkTheme(page, 'light');
+    await checkToggle(button, false, '切换到夜间模式');
+    assert.equal(await page.evaluate(() => localStorage.getItem('fineleaf_theme_v1')), 'light');
+  }, {viewport:{width:390, height:844}});
+  console.log('PASS dark mode auth gate: click, keyboard, English and Chinese labels, and reload persistence');
+}
+
+function contrast(foreground, background) {
+  const luminance = color => {
+    const channels = color.match(/\d+/g).slice(0, 3).map(channel => {
+      const value = Number(channel) / 255;
+      return value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4;
+    });
+    return .2126 * channels[0] + .7152 * channels[1] + .0722 * channels[2];
+  };
+  const light = luminance(foreground), dark = luminance(background);
+  return (Math.max(light, dark) + .05) / (Math.min(light, dark) + .05);
+}
+
+async function checkDarkPalette(page) {
+  const colors = await page.evaluate(({providers, toneCount}) => {
+    const paper = getComputedStyle(document.querySelector('#paper-sheet'));
+    const openai = document.querySelector('.cc-author-ai [data-provider="openai"]');
+    const chip = openai.closest('.cc-author-ai');
+    const fixture = document.createElement('div');
+    fixture.hidden = true;
+    document.body.append(fixture);
+    const avatars = Array.from({length:toneCount}, (_, tone) => {
+      const avatar = document.createElement('span');
+      avatar.className = 'avatar';
+      avatar.dataset.avatarTone = tone;
+      fixture.append(avatar);
+      const style = getComputedStyle(avatar);
+      return [style.color, style.backgroundColor];
+    });
+    const vendors = providers.map(provider => {
+      const avatar = document.createElement('span');
+      avatar.className = 'avatar avatar-ai';
+      avatar.dataset.provider = provider;
+      fixture.append(avatar);
+      return getComputedStyle(avatar).color;
+    });
+    fixture.remove();
+    return {
+      paperInk:paper.color, paperSurface:paper.backgroundColor,
+      stage:getComputedStyle(document.querySelector('#pdf-pane')).backgroundColor,
+      openaiInk:getComputedStyle(openai.querySelector('svg')).color,
+      chip:getComputedStyle(chip).backgroundColor, avatars, vendors,
+    };
+  }, {providers:[...AI_PROVIDERS, 'generic'], toneCount:AVATAR_TONE_COUNT});
+  assert.equal(colors.paperSurface, 'rgb(27, 31, 38)');
+  assert.equal(colors.paperInk, 'rgb(220, 226, 234)');
+  assert.equal(colors.stage, 'rgb(15, 17, 21)');
+  assert.equal(colors.openaiInk, 'rgb(241, 245, 249)');
+  assert.equal(colors.chip, 'rgb(35, 40, 51)');
+  assert.ok(contrast(colors.paperInk, colors.paperSurface) >= 4.5);
+  colors.avatars.forEach(([ink, background], tone) => {
+    assert.ok(contrast(ink, background) >= 4.5, `Dark avatar tone ${tone} needs readable initials`);
+  });
+  colors.vendors.forEach((ink, index) => {
+    assert.ok(contrast(ink, colors.chip) >= 4.5, `Dark ${AI_PROVIDERS[index] || 'generic'} icon needs readable ink`);
+  });
+}
+
+async function checkPdfToolbarBounds(page) {
+  const pane = await page.locator('#pdf-pane').boundingBox();
+  const toolbar = await page.locator('#pdf-toolbar').boundingBox();
+  assert.ok(toolbar && pane && toolbar.x >= pane.x && toolbar.x + toolbar.width <= pane.x + pane.width,
+    `PDF toolbar exceeds the pane: ${JSON.stringify({toolbar, pane})}`);
+}
+
+async function checkDarkWorkspace(url) {
+  await checkedPage(async page => {
+    // Hold the module entry until the head script has set both preferences.
+    let loadApp;
+    const ready = new Promise(resolve => { loadApp = resolve; });
+    await page.route('**/app.js', async route => {
+      await ready;
+      await route.continue();
+    }, {times:1});
+    try {
+      await page.goto(url, {waitUntil:'commit'});
+      await checkTheme(page, 'dark');
+      assert.deepEqual(await page.evaluate(() => {
+        const root = document.documentElement;
+        return [root.style.colorScheme, root.dataset.pdfPaper, localStorage.getItem('fineleaf_theme_v1')];
+      }), ['dark', 'adaptive', null]);
+    } finally {
+      loadApp();
+    }
+    await visible(page, '#app');
+    const theme = page.locator('#btn-theme');
+    const tone = page.locator('#pdf-paper-tone');
+    const toolbar = page.locator('#pdf-toolbar');
+    const canvas = page.locator('.pdf-page canvas').first();
+    const overlay = page.locator('.pdf-overlay').first();
+    const filter = locator => locator.evaluate(el => getComputedStyle(el).filter);
+    await checkToggle(theme, true, 'Switch to Light Mode');
+    await page.emulateMedia({colorScheme:'light'});
+    await checkTheme(page, 'light');
+    await checkToggle(theme, false, 'Switch to Dark Mode');
+    assert.equal(await tone.isVisible(), false);
+    await theme.click();
+    await checkTheme(page, 'dark');
+    assert.equal(await theme.locator('.icon-sun').isVisible(), true);
+    assert.equal(await theme.locator('.icon-moon').isVisible(), false);
+    await visible(page, '#pdf-pages canvas');
+    await visible(page, '#pdf-pages .pdf-highlight');
+    await checkToggle(tone, false, 'Switch PDF to original light paper');
+    assert.match(await filter(canvas), /^invert\(0\.895\) hue-rotate\(180deg\)/);
+    assert.equal(await filter(overlay), 'none');
+    assert.equal(await filter(page.locator('#pdf-pages .pdf-highlight').first()), 'none');
+    await checkDarkPalette(page);
+    for (const [width, height] of [[1440,900], [1280,800]]) {
+      await page.setViewportSize({width, height});
+      await checkTopbarCentering(page, `dark mode ${width}x${height}`);
+      await noOverflow(page, workspace);
+    }
+    const splitter = page.locator('#pdf-pane + .pane-splitter');
+    const handle = await splitter.boundingBox();
+    await page.mouse.move(handle.x + handle.width / 2, handle.y + 120);
+    await page.mouse.down();
+    await page.mouse.move(10, handle.y + 120, {steps:8});
+    await page.mouse.up();
+    assert.equal(await page.locator('#pdf-pane').evaluate(el => el.clientWidth), 180);
+    await checkPdfToolbarBounds(page);
+    await splitter.press('Home');
+    await page.locator('#btn-lang').click();
+    await checkToggle(theme, true, '切换到日间模式');
+    await checkToggle(tone, false, '切换为原始白底 PDF');
+    await theme.press('Space');
+    await checkTheme(page, 'light');
+    await checkToggle(theme, false, '切换到夜间模式');
+    assert.equal(await tone.isVisible(), false);
+    assert.equal(await filter(canvas), 'none');
+    await page.emulateMedia({colorScheme:'dark'});
+    await page.reload();
+    await visible(page, '#app');
+    await checkTheme(page, 'light');
+    await theme.press('Enter');
+    await checkTheme(page, 'dark');
+    await tone.click();
+    await checkToggle(tone, true, '切换为夜间护眼 PDF');
+    assert.equal(await page.locator('html').getAttribute('data-pdf-paper'), 'original');
+    assert.equal(await filter(canvas), 'brightness(0.93)');
+    await page.emulateMedia({colorScheme:'light'});
+    await page.reload();
+    await visible(page, '#pdf-pages canvas');
+    await checkTheme(page, 'dark');
+    await checkToggle(tone, true, '切换为夜间护眼 PDF');
+    assert.equal(await filter(canvas), 'brightness(0.93)');
+    const opacity = () => toolbar.evaluate(el => getComputedStyle(el).opacity);
+    await page.mouse.move(0, 0);
+    assert.equal(await opacity(), '0.4');
+    await toolbar.hover();
+    assert.equal(await opacity(), '1');
+    await page.mouse.move(0, 0);
+    await tone.focus();
+    assert.equal(await opacity(), '1');
+    await page.locator('#demo-reset-btn').click();
+    await textIs(page, '#toast', '已恢复演示的初始状态');
+    await checkTheme(page, 'dark');
+    assert.deepEqual(await page.evaluate(() => [
+      localStorage.getItem('fineleaf_theme_v1'), localStorage.getItem('fineleaf_pdf_paper_v1'),
+    ]), ['dark', 'original']);
+    await checkToggle(tone, true, '切换为夜间护眼 PDF');
+    await tone.press('Space');
+    await checkToggle(tone, false, '切换为原始白底 PDF');
+    await visible(page, '#pdf-pages canvas');
+    assert.match(await filter(canvas), /^invert\(/);
+  }, {viewport:{width:1440, height:900}, colorScheme:'dark'});
+  console.log('PASS dark workspace: pre-module system theme, live changes, click and keyboard, localized controls, persistence, Reset Demo, PDF filters and contrast');
+  console.log('PASS dark desktop: centered status filter and zero workspace overflow at 1440×900 and 1280×800, PDF toolbar fits at 180px');
+
+  await checkedPage(async page => {
+    await page.goto(url);
+    await visible(page, '#paper-stage');
+    await checkTheme(page, 'dark');
+    await noOverflow(page, workspace);
+    await page.locator('#btn-toggle-pdf').click();
+    await visible(page, '#pdf-paper-tone');
+    await checkPdfToolbarBounds(page);
+    assert.equal(await page.locator('#pdf-toolbar').evaluate(el => getComputedStyle(el).opacity), '1');
+    await page.locator('#pdf-fit-width').click();
+    await noOverflow(page, [...workspace, '#pdf-pane']);
+  }, {viewport:{width:390, height:844}, hasTouch:true, colorScheme:'dark'});
+  console.log('PASS dark mobile 390×844: zero overflow and fully visible touch PDF toolbar');
+}
+
 async function selectText(page, selector, phrase) {
   const root = page.locator(selector);
   await root.scrollIntoViewIfNeeded();
@@ -1382,6 +1601,7 @@ try {
   const shared = await live('passcode');
   try {
     const origin = address(shared);
+    await checkDarkAuth(origin);
     const section = 'sec-attention-visualizations';
     let reviewerLink;
     await checkedPage(async page => {
@@ -2086,6 +2306,7 @@ try {
   try {
     const start = address(server) + sitePrefix;
     if (existsSync(join(site, 'index.html'))) await checkLanding(start);
+    await checkDarkWorkspace(start + 'demo/');
     await checkedPage(async page => {
       await page.goto(start + 'demo/');
       await checkPdfToolbar(page);

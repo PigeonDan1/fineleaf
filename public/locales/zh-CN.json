@@ -1,6 +1,10 @@
 {
   "language": "EN",
   "switchLanguage": "切换到英文",
+  "switchToDarkMode": "切换到夜间模式",
+  "switchToLightMode": "切换到日间模式",
+  "pdfUseOriginalPaper": "切换为原始白底 PDF",
+  "pdfUseDarkPaper": "切换为夜间护眼 PDF",
   "displayName": "显示名称",
   "passcode": "共享口令",
   "identifier": "邮箱或用户名",

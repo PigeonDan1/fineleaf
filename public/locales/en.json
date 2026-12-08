@@ -1,6 +1,10 @@
 {
   "language": "中文",
   "switchLanguage": "Switch to Simplified Chinese",
+  "switchToDarkMode": "Switch to Dark Mode",
+  "switchToLightMode": "Switch to Light Mode",
+  "pdfUseOriginalPaper": "Switch PDF to original light paper",
+  "pdfUseDarkPaper": "Switch PDF to dark paper",
   "displayName": "Display name",
   "passcode": "Shared passcode",
   "identifier": "Email or username",
