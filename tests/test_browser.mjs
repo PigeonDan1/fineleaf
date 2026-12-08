@@ -1552,6 +1552,173 @@ async function postNote(page, selector, phrase, title, suggestion) {
   return card;
 }
 
+async function checkMultiBlockPreviews() {
+  const fixture = {
+    title: 'Block selection fixture', authors: 'Example Author', affiliation: '',
+    blocks: [
+      {id: 'p-table', type: 'paragraph', html: 'Keep this introduction. Replace these results.'},
+      {id: 'table-1', type: 'table', anchor: 'table-1', number: 'I', caption: 'Original results',
+        html: '<table class="academic-table"><tbody><tr><th scope="row">Original value</th><td>9</td></tr></tbody></table>'},
+      {id: 'p-equation', type: 'paragraph', html: 'Revise this explanation.'},
+      {id: 'eq-1', type: 'equation', anchor: 'eq-1', number: '1', latex: 'x^2'},
+      {id: 'p-single', type: 'paragraph', html: 'Before. Revise this word. After.'},
+    ],
+  };
+  const tableTex = [
+    'Updated results.', '\\begin{table}', '\\caption{New results}', '\\begin{tabular}{lr}',
+    '\\toprule', 'Method & Score \\\\', '\\midrule', 'Example & $x^2$ \\\\', '\\bottomrule',
+    '\\end{tabular}', '\\end{table}',
+  ].join('\n');
+  const algorithmTex = [
+    '\\paragraph{Revised method}', '\\begin{algorithm}', '\\caption{Find the answer}', '\\begin{algorithmic}',
+    '\\Require $x$ \\For{$i$ in $x$} \\State \\Return $i$ \\Comment{first result} \\EndFor',
+    '\\end{algorithmic}', '\\end{algorithm}', '\\begin{align} a &= b \\\\ c &= d \\end{align}',
+  ].join('\n');
+  const cases = [
+    {first: 'p-table', last: 'table-1', tex: tableTex, rendered: 'table.academic-table', name: 'Revise results'},
+    {first: 'p-equation', last: 'eq-1', tex: algorithmTex, rendered: '.latex-preview-algo', name: 'Revise method'},
+  ];
+  const block = id => '#paper-body [data-block-id="' + id + '"]';
+  for (const theme of ['light', 'dark']) {
+    const server = await live('none');
+    const origin = address(server);
+    try {
+      const response = await fetch(origin + '/api/sync/paper', {method: 'POST',
+        headers: {'X-Sync-Key': syncKey, 'Content-Type': 'application/json'},
+        body: JSON.stringify({paper_data: fixture}),
+      });
+      assert.equal(response.status, 200, await response.text());
+      await checkedPage(async page => {
+        await page.goto(origin + '/?lang=en&panes=text,comments');
+        await visible(page, block('p-table'));
+        await checkTheme(page, theme);
+        await page.evaluate(() => document.fonts.ready.then(() => {}));
+        const threads = [];
+        for (const {first, last, tex, rendered, name} of cases) {
+          if (last === 'table-1') {
+            const span = await page.evaluate(([first, last]) => {
+              const text = document.querySelector(first).firstChild;
+              const cell = document.querySelector(last + ' td').firstChild;
+              const range = document.createRange();
+              range.setStart(text, text.data.indexOf('Replace'));
+              range.setEnd(text, range.startOffset + 1);
+              const head = range.getBoundingClientRect();
+              range.selectNodeContents(cell);
+              const tail = range.getBoundingClientRect();
+              return {x1: head.left + .25, y1: head.top + head.height / 2,
+                x2: tail.right + 1, y2: tail.top + tail.height / 2};
+            }, [block(first), block(last)]);
+            await page.mouse.move(span.x1, span.y1);
+            await page.mouse.down();
+            await page.mouse.move(span.x2, span.y2, {steps: 18});
+            await page.mouse.up();
+          } else {
+            await page.evaluate(([first, last]) => {
+              const range = document.createRange();
+              range.setStart(document.querySelector(first).firstChild, 0);
+              range.setEndAfter(document.querySelector(last));
+              getSelection().removeAllRanges();
+              getSelection().addRange(range);
+            }, [block(first), block(last)]);
+          }
+          await page.locator('#selection-btn').click();
+          await page.locator('#ed-title').fill(name);
+          await page.locator('#ed-suggestion').fill(tex);
+          await visible(page, '#ed-preview-box ' + rendered);
+          await noOverflow(page, [...workspace, '#ed-preview-box']);
+          const posted = page.waitForResponse(response =>
+            response.url() === origin + '/api/comments' && response.request().method() === 'POST');
+          await page.locator('#editor-submit').click();
+          const {comment} = await (await posted).json();
+          assert.equal(comment.blockId, first);
+          assert.equal(comment.endBlockId, last);
+          assert.match(comment.anchorExact, /\n/);
+          const marks = '[data-comment-id="' + comment.id + '"]';
+          const card = page.locator('.comment-card' + marks);
+          const leading = page.locator(block(first) + ' mark.ann-mark' + marks);
+          const trailing = page.locator(block(last) + '.ann-block-marked' + marks);
+          await leading.waitFor();
+          await trailing.waitFor();
+          assert.ok(await leading.evaluate(el => el.classList.contains('is-active')));
+          assert.ok(await trailing.evaluate(el => el.classList.contains('is-active')));
+          await visible(page, '.comment-card' + marks + ' .cc-sug-text ' + rendered);
+          threads.push({card, leading, trailing, last, commentId: comment.id, rendered, marks});
+        }
+
+        const [table, algorithm] = threads;
+        const highlightColors = thread => thread.trailing.evaluate(el => {
+          const style = getComputedStyle(el);
+          return [style.backgroundColor, style.outlineColor];
+        });
+        const amber = await highlightColors(table);
+        const cobalt = await highlightColors(algorithm);
+        assert.notEqual(amber[0], cobalt[0]);
+        assert.notEqual(amber[1], cobalt[1]);
+        await table.trailing.locator('.paper-table-cap').click();
+        assert.deepEqual(await highlightColors(table), cobalt);
+        assert.deepEqual(await highlightColors(algorithm), amber);
+
+        for (const {card, leading, trailing, last, commentId, rendered, marks} of threads) {
+          const preview = '#paper-body .ann-accepted.ann-accepted-block' + marks;
+          await card.locator('.cc-title').click();
+          await card.getByRole('button', {name: 'Accept', exact: true}).click();
+          await visible(page, preview + ' ' + rendered);
+          await visible(page, preview + ' .katex');
+          assert.equal(await page.locator(preview + ' .katex-error').count(), 0);
+          assert.equal(await page.locator(preview).evaluate(el => Boolean(el.closest('p'))), false);
+          assert.equal(await page.locator(block(last)).isVisible(), false);
+          assert.equal(await page.locator(block(last)).getAttribute('data-replaced-by'), commentId);
+          if (last === 'table-1') await textIs(page, block('p-table'), 'Keep this introduction.');
+          else {
+            await visible(page, preview + ' .latex-preview-para-lead');
+            await visible(page, preview + ' .katex-display');
+          }
+          for (const content of [page.locator(preview), card.locator('.cc-sug-text')]) {
+            assert.doesNotMatch(await content.textContent(), /\\begin\{(?:table|algorithm)\}/);
+          }
+          await page.locator('#btn-history').click();
+          await visible(page, '#accepted-list .diff-new ' + rendered);
+          await page.locator('#history-close').click();
+          await noOverflow(page, [...workspace, preview, '.comment-card' + marks + ' .cc-sug-text']);
+          await card.getByRole('button', {name: 'Undo', exact: true}).click();
+          await page.locator(preview).waitFor({state: 'detached'});
+          await leading.waitFor();
+          await trailing.waitFor();
+          assert.equal(await page.locator(block(last)).getAttribute('data-replaced-by'), null);
+        }
+
+        await table.card.locator('.cc-title').click();
+        await table.card.getByRole('button', {name: 'Accept', exact: true}).click();
+        await page.locator(block('table-1')).waitFor({state: 'hidden'});
+        await table.card.locator('[data-act-dismiss]').click();
+        await page.locator(block('table-1')).waitFor({state: 'visible'});
+        assert.equal(await table.trailing.count(), 0);
+
+        await algorithm.card.locator('.cc-title').click();
+        await algorithm.card.getByRole('button', {name: 'Accept', exact: true}).click();
+        await page.locator(block('eq-1')).waitFor({state: 'hidden'});
+        page.once('dialog', dialog => dialog.accept());
+        await algorithm.card.locator('[data-act-delete]').click();
+        await algorithm.card.waitFor({state: 'detached'});
+        await page.locator(block('eq-1')).waitFor({state: 'visible'});
+        assert.equal(await algorithm.trailing.count(), 0);
+
+        const single = await postNote(page, block('p-single'), 'Revise this word.', 'Single-block preview', algorithmTex);
+        await single.getByRole('button', {name: 'Accept', exact: true}).click();
+        const group = page.locator('[data-block-group="p-single"]');
+        await group.locator('.ann-accepted-block + p').getByText('After.').waitFor();
+        assert.equal(await group.locator('p').first().textContent(), 'Before. ');
+        await single.getByRole('button', {name: 'Undo', exact: true}).click();
+        await textIs(page, block('p-single'), fixture.blocks.at(-1).html);
+        await noOverflow(page, workspace);
+      }, {viewport: {width: 1440, height: 900}, colorScheme: theme});
+      console.log('PASS ' + theme + ' multi-block previews: drag selection, matching highlights, rendered LaTeX, undo, dismissal and deletion, zero overflow or browser errors');
+    } finally {
+      await new Promise(done => server.close(done));
+    }
+  }
+}
+
 async function checkFlushUi(origin) {
   async function signIn(page, role, passcode) {
     await visible(page, '#auth-gate');
@@ -1725,6 +1892,8 @@ try {
     assert.ok(reply.text.startsWith(`Option ${index + 1} `));
     assert.ok(reply.suggestion);
   }
+
+  await checkMultiBlockPreviews();
 
   const none = await live('none', {FINELEAF_DEFAULT_LANG:'zh-CN'});
   try {

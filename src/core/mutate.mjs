@@ -67,6 +67,8 @@ export function mutate({ method, pathname, body, user, state }) {
       title: string(body.title, 80).trim(), comment, suggestion, author: actor,
       createdAt: ts, updatedAt: ts, replies: [],
     };
+    const endBlockId = string(body.endBlockId, 160);
+    if (endBlockId && endBlockId !== item.blockId) item.endBlockId = endBlockId;
     clearAcceptance(item, 'open');
     state.comments.push(item);
     return result('create_comment', item, { comment: item }, { text: comment.slice(0, 140) }, 201);

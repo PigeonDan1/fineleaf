@@ -12,20 +12,29 @@ function attach(comment, match) {
   // Model reviews display the author's original quotation, sometimes including notation.
   if (comment.author?.type === 'ai') delete fields.quote;
   Object.assign(comment, fields, { blockId: match.id, anchorStatus: 'anchored' });
+  if (match.endBlockId) comment.endBlockId = match.endBlockId;
+  else delete comment.endBlockId;
 }
 
 function matchHere(blocks, c) {
   return locate(blocks, c, true);
 }
 
+const segments = match => match.segments || [match];
+const overlaps = (a, b) => a.start < b.end && b.start < a.end;
+
 export function checkOverlap(blocks, comment, comments) {
   const match = matchHere(blocks, comment);
   if (!match) fail('ERR_ANCHOR_CHANGED', 'The selected text changed. Select it again.', 409);
+  const selected = new Map(segments(match).map(segment => [segment.id, segment]));
   for (const other of comments) {
-    if (other.id === comment.id || other.blockId !== match.id ||
+    if (other.id === comment.id || (!other.endBlockId && !selected.has(other.blockId)) ||
         other.status === 'dismissed' || other.anchorStatus === 'orphaned') continue;
-    const span = matchHere(blocks, other);
-    if (span && match.start < span.end && span.start < match.end) {
+    const found = matchHere(blocks, other);
+    if (found && segments(found).some(segment => {
+      const selection = selected.get(segment.id);
+      return selection && overlaps(selection, segment);
+    })) {
       fail('ERR_OVERLAP', 'A comment already covers this selection', 409, { commentId: other.id });
     }
   }
@@ -49,6 +58,7 @@ export async function syncPaper(db, state, body, previousPaper, user) {
   const samePaper = state.paperHash === hash;
   const previous = paperBlocks(previousPaper);
   const oldText = new Map(previous.map(b => [b.id,b.text]));
+  const nextById = new Map(blocks.map(block => [block.id, block]));
   const entries = [], archived = [], occupied = new Map();
   const ts = new Date().toISOString(), actor = {type:'user', name:user.username};
   for (const c of state.comments) {
@@ -59,17 +69,21 @@ export async function syncPaper(db, state, body, previousPaper, user) {
     }
     if (!c.anchorExact) attach(c, matchHere(previous, c));
     if (samePaper) continue;
-    // Only trust positional offsets if the source block itself is unchanged.
-    const stable = blocks.find(b => b.id === c.blockId && b.text === oldText.get(c.blockId));
-    const found = (stable && matchHere([stable], c)) || locate(blocks,c);
-    const spans = occupied.get(found?.id) || [];
+    // Trust positional offsets only when the full source span is unchanged.
+    const multi = c.endBlockId && c.endBlockId !== c.blockId;
+    const stable = multi ? matchHere(blocks, c) : nextById.get(c.blockId);
+    const unchanged = stable && segments(stable).every(b => b.text === oldText.get(b.id));
+    const found = (unchanged && (multi ? stable : matchHere([stable], c))) || locate(blocks,c);
     if (found && c.status !== 'dismissed') {
-      if (spans.some(s => s.start < found.end && found.start < s.end)) {
+      const spans = segments(found);
+      if (spans.some(span => occupied.get(span.id)?.some(other => overlaps(span, other)))) {
         c.anchorStatus = 'orphaned';
         continue;
       }
-      spans.push(found);
-      occupied.set(found.id,spans);
+      for (const span of spans) {
+        if (!occupied.has(span.id)) occupied.set(span.id, []);
+        occupied.get(span.id).push(span);
+      }
     }
     attach(c,found);
   }
@@ -85,7 +99,7 @@ export async function syncPaper(db, state, body, previousPaper, user) {
     orphaned:state.comments.filter(c => !applied.has(c.id) && c.anchorStatus==='orphaned').map(c=>c.id)}};
 }
 
-const editable = ['blockId','section','subsection','category','title','comment','suggestion','severity','quote',
+const editable = ['blockId','endBlockId','section','subsection','category','title','comment','suggestion','severity','quote',
   'anchorStart','anchorEnd','anchorExact','prefix','suffix'];
 export async function syncComments(db, state, body, paper, user) {
   if (!Array.isArray(body.comments)) invalid('Expected comments array');
@@ -96,7 +110,8 @@ export async function syncComments(db, state, body, paper, user) {
     if (!validId(input?.id) || seen.has(input.id)) invalid('Invalid or duplicate comment ID');
     seen.add(input.id);
     if (archived.has(input.id)) continue;
-    let target = state.comments.find(c => c.id === input.id);
+    const index = state.comments.findIndex(c => c.id === input.id);
+    const target = state.comments[index];
     if (target && target.author?.type !== 'ai') invalid('Comment ID belongs to a user');
     const root = target ? {...target} : {id:input.id, replies:[], status:'open', acceptedSource:null,
       author:aiAuthor(input.author, user.actorId), createdAt:ts};
@@ -106,8 +121,9 @@ export async function syncComments(db, state, body, paper, user) {
     }
     if (!root.comment?.trim() && !root.suggestion?.trim()) invalid('Missing comment or suggestion');
     invalidateAcceptance(root, 'root', target?.suggestion, root.suggestion);
-    const sourceChanged = !target || ['blockId','anchorStart','anchorEnd','quote','anchorExact']
+    const sourceChanged = !target || ['blockId','endBlockId','anchorStart','anchorEnd','quote','anchorExact']
       .some(key => key in input && input[key] !== target[key]);
+    if (!root.endBlockId || root.endBlockId === root.blockId) delete root.endBlockId;
     const contextChanged = target && ['prefix','suffix','anchorOffset'].some(key => key in input && input[key] !== target[key]);
     if (sourceChanged || contextChanged) {
       if (sourceChanged && !input.anchorExact) delete root.anchorExact;
@@ -119,7 +135,7 @@ export async function syncComments(db, state, body, paper, user) {
     }
     if (target && JSON.stringify(root) === JSON.stringify(target)) continue;
     root.updatedAt=ts;
-    if (target) Object.assign(target,root); else state.comments.push(root);
+    if (target) state.comments[index] = root; else state.comments.push(root);
     entries.push({ts,actor:{type:'user',name:user.username},action:'sync_comment',commentId:root.id,title:root.title});
   }
   return {statements:[], entries, data:{updated:entries.length}};

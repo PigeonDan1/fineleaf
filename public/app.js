@@ -1,7 +1,8 @@
 import { overlayScrollbar } from './scrollbars.mjs';
 import { reviewLayout } from './layout.mjs';
 import { pdfViewer } from './pdf-view.mjs';
-import { domProjection, domRange, locate, selectionAnchor } from './anchors.mjs';
+import { domProjection, domRange, locate, selectionAnchor, selectionAnchorSpan } from './anchors.mjs';
+import { hasBlockLatex, renderLatexPreview } from './latex-preview.mjs';
 import { paperNavigation } from './paper-links.mjs';
 import { applyHumanAvatar, buildAuthorMarkup } from './avatars.mjs';
 import { createMenu } from './menu.mjs';
@@ -34,6 +35,7 @@ import { initializeTheme } from './theme.mjs';
   let replyingCommentId = null;
   let filterStatus = 'all';
   const resolvedOffsets = new WeakMap();
+  const resolvedAnchors = new WeakMap();
   let pendingSelection = null;
   let editorCtx = null;
   let pollTimer;
@@ -1091,7 +1093,9 @@ import { initializeTheme } from './theme.mjs';
     // Cache KaTeX-rendered HTML for every paragraph ONCE — never re-run KaTeX on clicks!
     baseBlockHtml.clear();
     $('paper-sheet').querySelectorAll('[data-block-id]').forEach((p) => {
-      baseBlockHtml.set(p.dataset.blockId, {element:p, html:p.innerHTML});
+      const id = p.dataset.blockId;
+      baseBlockHtml.set(id, { id, element: p, html: p.innerHTML,
+        text: p === paperReferences ? 'References' : domProjection(p).text });
     });
     footnotePositions.clear();
     let section = '';
@@ -1223,7 +1227,7 @@ import { initializeTheme } from './theme.mjs';
     if (anchor) jumpObserver.observe(anchor);
   }
 
-  const anchorFields = ['blockId', 'anchorStatus', 'anchorExact', 'anchorOffset', 'prefix',
+  const anchorFields = ['blockId', 'endBlockId', 'anchorStatus', 'anchorExact', 'anchorOffset', 'prefix',
     'suffix', 'anchorStart', 'anchorEnd', 'quote'];
 
   function refreshThread(next, deletedId) {
@@ -1237,8 +1241,7 @@ import { initializeTheme } from './theme.mjs';
     else comments.push(next);
     if (moved || previous.status !== next.status ||
         getActiveAcceptedInfo(previous)?.text !== getActiveAcceptedInfo(next)?.text) {
-      if (previous && previous.blockId !== next?.blockId) reanchorBlock(previous.blockId);
-      if (next) reanchorBlock(next.blockId);
+      reanchorBlocks([...commentBlockIds(previous), ...commentBlockIds(next)]);
     } else if (resolvedOffsets.has(previous)) {
       resolvedOffsets.set(next, resolvedOffsets.get(previous));
     }
@@ -1420,7 +1423,7 @@ import { initializeTheme } from './theme.mjs';
     const key = (displayMode ? 'display:' : 'inline:') + latex;
     try {
       if (commentMath.has(key)) return commentMath.get(key);
-      const html = window.katex.renderToString(latex, {throwOnError: false, displayMode});
+      const html = window.katex.renderToString(latex, {throwOnError: false, displayMode, trust: false});
       if (commentMath.size >= 512) commentMath.clear();
       commentMath.set(key, html);
       return html;
@@ -1429,31 +1432,15 @@ import { initializeTheme } from './theme.mjs';
     }
   }
 
-  function renderLatexInlineText(text) {
-    const math = [];
-    // Keep math source intact through prose formatting, then expand each token once.
-    const source = String(text || '').replace(/\0/g, '\uFFFD').replace(
-      /(?<!\\)\$\$([\s\S]+?)(?<!\\)\$\$|(?<!\\)\$((?:\\[^\n]|[^\\$\n])+)\$/g,
-      (match, display, inline) => {
-        const html = renderCommentMath(display ?? inline, display !== undefined, match);
-        const token = '\0' + math.length + '\0';
-        math.push(display === undefined ? html : '<span class="math-display-block">' + html + '</span>');
-        return token;
-      });
-    let s = escapeHtml(source);
-    s = s.replace(/~?\\cite\{([^}]+)\}/g, (_, keys) => {
-      if (!paperData) return `[${keys}]`;
-      const nums = keys.split(',').map((k) => {
-        const ref = (paperData.references || []).find((r) => r.key === k.trim());
-        return ref ? ref.num : k.trim();
-      });
-      return `[${nums.join(', ')}]`;
+  function renderPreview(text, block = true) {
+    return renderLatexPreview(text, {
+      block,
+      renderMath: renderCommentMath,
+      resolveCitation: key => paperData?.references?.find(ref => ref.key === key)?.num,
     });
-    s = s.replace(/\\textit\{([^}]+)\}/g, '<em>$1</em>');
-    s = s.replace(/\\textbf\{([^}]+)\}/g, '<strong>$1</strong>');
-    s = s.replace(/--/g, '–');
-    return s.replace(/\0(\d+)\0/g, (_, index) => math[index]);
   }
+
+  const renderLatexInlineText = text => renderPreview(text, false);
 
   function renderMathOnce(root) {
     if (!window.katex) return;
@@ -1554,7 +1541,7 @@ import { initializeTheme } from './theme.mjs';
     paperFootnotes.replaceChildren();
     if (!paperFootnotes.hidden) {
       paperFootnotes.innerHTML = `<h3 data-i18n="footnotes"></h3>` + paperData.footnotes
-        .map((fn) => `<div id="fn-${fn.num}" style="margin-bottom:5px;"><sup>${fn.num}</sup> <span class="entry-text" data-block-id="fn-${fn.num}">${fn.html}</span></div>`)
+        .map((fn) => `<div id="fn-${fn.num}" style="margin-bottom:5px;"><sup>${fn.num}</sup> <div class="entry-text" data-block-id="fn-${fn.num}">${fn.html}</div></div>`)
         .join('');
     }
 
@@ -1576,16 +1563,18 @@ import { initializeTheme } from './theme.mjs';
   // Event delegation on paperBody for clicking any highlight/accepted/deleted span!
   paperBody.addEventListener('click', (e) => {
     if (e.defaultPrevented || !getSelection().isCollapsed) return;
+    const hit = e.target.closest('[data-comment-id]');
+    if (hit) {
+      e.stopPropagation();
+      focusComment(hit.dataset.commentId, false);
+      return;
+    }
     if (e.target.matches('.paper-figure img')) {
       $('lightbox-img').src = e.target.src;
       $('lightbox-cap').textContent = e.target.closest('figure').querySelector('figcaption')?.textContent || '';
       lightbox.hidden = false;
       return;
     }
-    const hit = e.target.closest('[data-comment-id]');
-    if (!hit) return;
-    e.stopPropagation();
-    focusComment(hit.dataset.commentId, false);
   });
 
   function getActiveAcceptedInfo(c) {
@@ -1605,12 +1594,16 @@ import { initializeTheme } from './theme.mjs';
   }
 
   // Use the same source range for highlights and replacements.
-  function highlightRangeExact(blockEl, range, commentId, isActive) {
+  function highlightRangeExact(blockEl, range, commentId, isActive, hidden = false) {
     const textNodes = [];
+    const alreadyMarked = node => {
+      const mark = node.closest('[data-comment-id]');
+      return mark && mark !== blockEl;
+    };
     const walker = document.createTreeWalker(blockEl, NodeFilter.SHOW_TEXT, {
       acceptNode(node) {
         if (!node.nodeValue) return NodeFilter.FILTER_REJECT;
-        if (node.parentElement && node.parentElement.closest('.katex, [data-comment-id]')) {
+        if (node.parentElement && (node.parentElement.closest('.katex') || alreadyMarked(node.parentElement))) {
           return NodeFilter.FILTER_REJECT;
         }
         try {
@@ -1625,10 +1618,10 @@ import { initializeTheme } from './theme.mjs';
 
     // Also mark atomic inline math/cite spans strictly inside the range so underline is 100% continuous!
     blockEl.querySelectorAll('.math-inline, .paper-eq-body').forEach((el) => {
-      if (el.closest('[data-comment-id]')) return;
+      if (alreadyMarked(el)) return;
       try {
         if (range.intersectsNode(el)) {
-          el.classList.add('ann-inline-marked');
+          el.classList.add(hidden ? 'ann-removed-source' : 'ann-inline-marked');
           if (isActive) el.classList.add('is-active');
           el.dataset.commentId = commentId;
         }
@@ -1645,7 +1638,7 @@ import { initializeTheme } from './theme.mjs';
       subRange.setStart(node, sOff);
       subRange.setEnd(node, eOff);
       const mark = document.createElement('mark');
-      mark.className = `ann-mark ${isActive ? 'is-active' : ''}`;
+      mark.className = hidden ? 'ann-removed-source' : `ann-mark ${isActive ? 'is-active' : ''}`;
       mark.dataset.commentId = commentId;
       try {
         subRange.surroundContents(mark);
@@ -1653,79 +1646,194 @@ import { initializeTheme } from './theme.mjs';
     }
   }
 
-  function applyAnchorToBlock(blockEl, comment, range, source) {
-    if (comment.status === 'dismissed') return;
-    if (!range) return;
-    const isActive = comment.id === activeCommentId;
-
-    const accepted = getActiveAcceptedInfo(comment);
-    if (accepted) {
-      if (accepted.isDelete) {
-        const del = document.createElement('del');
-        del.className = `ann-deleted ${isActive ? 'is-active' : ''}`;
-        del.dataset.commentId = comment.id;
-        try {
-          del.appendChild(range.extractContents());
-          range.insertNode(del);
-        } catch {}
-        return;
-      }
-      if (accepted.text) {
-        const equation = blockEl.matches('.paper-eq') && blockEl.querySelector(':scope > .paper-eq-body');
-        if (equation) {
-          const latex = accepted.text.trim()
-            .replace(/^\$\$([\s\S]*)\$\$$|^\$([\s\S]*)\$$|^\\\[([\s\S]*)\\\]$/, '$1$2$3').trim();
-          const body = document.createElement('div');
-          body.className = 'paper-eq-body ann-accepted' + (isActive ? ' is-active' : '');
-          body.dataset.commentId = comment.id;
-          body.dataset.sourceText = domProjection(equation).text;
-          body.dataset.latex = latex;
-          body.innerHTML = renderCommentMath(latex, true, latex);
-          equation.replaceWith(body);
-          return;
-        }
-        const span = document.createElement('span');
-        span.className = `ann-accepted ${isActive ? 'is-active' : ''}`;
-        span.dataset.commentId = comment.id;
-        span.innerHTML = renderLatexInlineText(accepted.text.replace(/\n+/g, ' '));
-        try {
-          span.dataset.sourceText = source;
-          const calls = [...blockEl.querySelectorAll('.fn-ref')].filter(call => range.intersectsNode(call));
-          range.deleteContents();
-          range.insertNode(span);
-          for (const call of calls) {
-            if (!blockEl.contains(call)) span.append(call);
-          }
-        } catch {}
-        return;
-      }
-    }
-
-    highlightRangeExact(blockEl, range, comment.id, isActive);
+  function commentBlockIds(comment) {
+    if (!comment?.blockId) return [];
+    const {blockId, endBlockId} = comment;
+    if (!endBlockId || blockId === endBlockId) return [blockId];
+    const first = blockOrderIndex.get(blockId), last = blockOrderIndex.get(endBlockId);
+    if (first === undefined || last === undefined || first >= last) return [];
+    const blocks = paperData.blocks.slice(first, last + 1);
+    return blocks[0]?.id === blockId && blocks.at(-1)?.id === endBlockId &&
+      blocks.every(block => block.type !== 'references') ? blocks.map(block => block.id) : [];
   }
 
-  // Re-anchor ONLY a single paragraph block (instant, uses cached KaTeX HTML!)
+  function commentAnchor(comment) {
+    if (!resolvedAnchors.has(comment)) {
+      const blocks = commentBlockIds(comment).map(id => baseBlockHtml.get(id)).filter(Boolean);
+      const match = locate(blocks, comment, true);
+      if (match) resolvedOffsets.set(comment, match.start);
+      resolvedAnchors.set(comment, match);
+    }
+    return resolvedAnchors.get(comment);
+  }
+
+  function markBlock(block, className, comment, active) {
+    block.classList.add(className);
+    block.classList.toggle('is-active', active);
+    block.dataset.commentId = comment.id;
+  }
+
+  function hideReplacedBlock(block, comment) {
+    block.classList.add('ann-replaced-hidden');
+    block.dataset.replacedBy = comment.id;
+  }
+
+  function replaceRange(block, range, replacement, source, keepFootnotes = true) {
+    replacement.dataset.sourceText = source;
+    const calls = keepFootnotes ? [...block.querySelectorAll('.fn-ref')].filter(call => range.intersectsNode(call)) : [];
+    range.deleteContents();
+    range.insertNode(replacement);
+    for (const call of calls) {
+      if (!block.contains(call)) replacement.append(call);
+    }
+  }
+
+  function applyAnchorToBlock(block, comment, projection, segment, multi, previews) {
+    const active = comment.id === activeCommentId;
+    const accepted = getActiveAcceptedInfo(comment);
+    const structured = block.matches('.paper-table-wrap, .paper-eq, .paper-figure');
+    const full = segment.start === 0 && segment.end === segment.text.length;
+    const projectedRange = domRange(projection, segment.start, segment.end);
+    const range = projectedRange && block.contains(projectedRange.commonAncestorContainer) ? projectedRange : null;
+    const source = segment.text.slice(segment.start, segment.end);
+
+    if (accepted?.isDelete) {
+      if (multi) {
+        markBlock(block, 'ann-deleted', comment, active);
+      } else if (range) {
+        const del = document.createElement('del');
+        markBlock(del, 'ann-deleted', comment, active);
+        del.append(range.extractContents());
+        range.insertNode(del);
+      }
+      return;
+    }
+
+    if (accepted?.text && (multi || hasBlockLatex(accepted.text))) {
+      const startsHere = segment.id === comment.blockId;
+      const preview = startsHere ? document.createElement('div') : null;
+      if (preview) {
+        markBlock(preview, 'ann-accepted', comment, active);
+        preview.classList.add('ann-accepted-block');
+        preview.innerHTML = renderPreview(accepted.text);
+        preview.dataset.sourceText = '';
+      }
+      if (full && (!startsHere || structured)) {
+        hideReplacedBlock(block, comment);
+        if (preview) previews.push({preview});
+      } else if (structured && multi) {
+        if (range) highlightRangeExact(block, range, comment.id, active, true);
+        if (preview) previews.push({preview});
+      } else if (range) {
+        const marker = document.createElement('span');
+        replaceRange(block, range, marker, source, startsHere);
+        if (preview) {
+          preview.dataset.sourceText = source;
+          preview.append(...marker.childNodes);
+          previews.unshift({preview, marker});
+        } else {
+          marker.className = 'ann-removed-source';
+          marker.dataset.commentId = comment.id;
+        }
+      }
+      return;
+    }
+
+    if (!range) return;
+    if (accepted?.text) {
+      const equation = block.matches('.paper-eq') && block.querySelector(':scope > .paper-eq-body');
+      if (equation) {
+        const latex = accepted.text.trim()
+          .replace(/^\$\$([\s\S]*)\$\$$|^\$([\s\S]*)\$$/, '$1$2').trim();
+        const body = document.createElement('div');
+        body.className = 'paper-eq-body';
+        markBlock(body, 'ann-accepted', comment, active);
+        body.dataset.sourceText = domProjection(equation).text;
+        body.dataset.latex = latex;
+        body.innerHTML = renderCommentMath(latex, true, latex);
+        equation.replaceWith(body);
+        return;
+      }
+      const span = document.createElement('span');
+      markBlock(span, 'ann-accepted', comment, active);
+      span.innerHTML = renderLatexInlineText(accepted.text.replace(/\n+/g, ' '));
+      replaceRange(block, range, span, source);
+    } else if (multi && structured) {
+      if (!full) highlightRangeExact(block, range, comment.id, active);
+      markBlock(block, 'ann-block-marked', comment, active);
+    } else {
+      highlightRangeExact(block, range, comment.id, active);
+    }
+  }
+
+  // Split the source at each replacement so preview tables and headings sit between source fragments.
+  function placeBlockPreviews(base, previews, isFootnote) {
+    const {element: block} = base;
+    if (!isFootnote) {
+      const group = document.createElement('div');
+      group.className = 'ann-block-group';
+      group.dataset.blockGroup = base.id;
+      block.before(group);
+      group.append(block);
+      base.group = group;
+    }
+    let fragment = block;
+    for (const {preview, marker} of previews) {
+      if (!marker) {
+        fragment.after(preview);
+        continue;
+      }
+      const range = document.createRange();
+      range.setStartAfter(marker);
+      range.setEnd(fragment, fragment.childNodes.length);
+      const remainder = range.extractContents();
+      marker.remove();
+      if (isFootnote) {
+        block.append(preview, remainder);
+      } else {
+        const suffix = fragment.cloneNode(false);
+        suffix.removeAttribute('id');
+        suffix.removeAttribute('data-block-id');
+        suffix.append(remainder);
+        suffix.querySelectorAll('[id]').forEach(node => {
+          if (document.getElementById(node.id)) node.removeAttribute('id');
+        });
+        fragment.after(preview, suffix);
+        fragment = suffix;
+      }
+    }
+  }
+
   function reanchorBlock(blockId) {
     const base = baseBlockHtml.get(blockId);
     if (!base) return;
-    const blockEl = base.element;
-    blockEl.innerHTML = base.html;
-    const p = domProjection(blockEl);
-    const block = {id:blockId, text:p.text};
-    const spans = comments.filter(c => c.blockId === blockId && c.anchorStatus !== 'orphaned')
-      .map(c => {
-        const match = locate([block], c, true);
-        if (match) resolvedOffsets.set(c, match.start);
-        return {c, match};
-      }).filter(({c, match}) => match && c.status !== 'dismissed' &&
-        (!paperFootnotes.contains(blockEl) || matchesStatusFilter(c)))
-      .sort((a,b) => b.match.start - a.match.start);
-    // Right-to-left edits preserve each earlier boundary, including offsets in the same text node.
-    for (const {c,match} of spans) {
-      const range = domRange(p, match.start, match.end);
-      applyAnchorToBlock(blockEl, c, range, p.text.slice(match.start,match.end));
+    const block = base.element;
+    const footnote = paperFootnotes.contains(block);
+    if (base.group) {
+      base.group.replaceWith(block);
+      delete base.group;
     }
-    if (paperFootnotes.contains(blockEl)) navigation.refreshFootnote(blockId);
+    block.classList.remove('ann-block-marked', 'ann-deleted', 'ann-replaced-hidden', 'is-active');
+    delete block.dataset.commentId;
+    delete block.dataset.replacedBy;
+    block.innerHTML = base.html;
+    const p = domProjection(block);
+    const previews = [];
+    const spans = comments.flatMap(comment => {
+      if (comment.anchorStatus === 'orphaned' || comment.status === 'dismissed' ||
+          (footnote && !matchesStatusFilter(comment)) || !commentBlockIds(comment).includes(blockId)) return [];
+      const match = commentAnchor(comment);
+      const segment = match?.segments ? match.segments.find(s => s.id === blockId) : match;
+      return segment ? [{comment, segment, multi: Boolean(match.segments)}] : [];
+    }).sort((a, b) => b.segment.start - a.segment.start);
+    // Right-to-left edits preserve offsets in each earlier text node.
+    for (const {comment, segment, multi} of spans) applyAnchorToBlock(block, comment, p, segment, multi, previews);
+    if (previews.length) placeBlockPreviews(base, previews, footnote);
+    if (footnote) navigation.refreshFootnote(blockId);
+  }
+
+  function reanchorBlocks(ids) {
+    for (const id of new Set(ids)) reanchorBlock(id);
     updateFootnoteIndicators();
   }
 
@@ -1742,8 +1850,7 @@ import { initializeTheme } from './theme.mjs';
   }
 
   function reanchorAllAnnotatedBlocks() {
-    const blockIds = new Set(comments.map((c) => c.blockId).filter(Boolean));
-    for (const bid of blockIds) reanchorBlock(bid);
+    reanchorBlocks(comments.flatMap(commentBlockIds));
   }
 
   function updateCountersAndTOC() {
@@ -1950,7 +2057,7 @@ import { initializeTheme } from './theme.mjs';
               ${acceptButton('root', isRootAccepted)}
             </div>
           </div>
-          <div class="cc-sug-text">${renderLatexInlineText(c.suggestion)}</div>
+          <div class="cc-sug-text">${renderPreview(c.suggestion)}</div>
         </div>`;
     } else if (isAiDelete) {
       sugBlock = `
@@ -1973,7 +2080,7 @@ import { initializeTheme } from './theme.mjs';
                  ${acceptButton(r.id, isRepAccepted)}
                </div>
              </div>
-             <div class="cc-sug-text">${renderLatexInlineText(r.suggestion)}</div>
+             <div class="cc-sug-text">${renderPreview(r.suggestion)}</div>
            </div>`
         : '';
       return `
@@ -2213,10 +2320,16 @@ import { initializeTheme } from './theme.mjs';
       const card = cardFor(id);
       card?.classList.toggle('is-active', active);
       card?.classList.toggle('is-compact', !active && replyingCommentId !== id);
-      const blockId = comments.find(c => c.id === id)?.blockId;
+      const comment = comments.find(c => c.id === id);
+      const roots = commentBlockIds(comment).map(blockId => {
+        const base = baseBlockHtml.get(blockId);
+        return base?.group || base?.element;
+      });
       const selector = `[data-comment-id="${CSS.escape(id)}"]`;
-      for (const root of [baseBlockHtml.get(blockId)?.element, $('paper-popover')]) {
-        root?.querySelectorAll(selector).forEach(mark => mark.classList.toggle('is-active', active));
+      for (const root of [...roots, $('paper-popover')]) {
+        if (!root) continue;
+        if (root.matches(selector)) root.classList.toggle('is-active', active);
+        root.querySelectorAll(selector).forEach(mark => mark.classList.toggle('is-active', active));
       }
     }
     updateFootnoteIndicators();
@@ -2239,7 +2352,8 @@ import { initializeTheme } from './theme.mjs';
     const comment = comments.find(c => c.id === commentId);
     const note = comment?.anchorStatus !== 'orphaned' && footnotePositions.get(comment?.blockId);
     const call = note && $(note.callId);
-    const anchor = call || paperBody.querySelector(`[data-comment-id="${CSS.escape(commentId)}"]`) ||
+    const marks = paperBody.querySelectorAll(`[data-comment-id="${CSS.escape(commentId)}"]`);
+    const anchor = call || [...marks].find(mark => mark.getClientRects().length) ||
       (comment && comment.anchorStatus !== 'orphaned' && paperBody.querySelector(`[data-block-id="${CSS.escape(comment.blockId)}"]`));
 
     if (call && scrollPaperToText) navigation.showPinned(call);
@@ -2331,7 +2445,7 @@ import { initializeTheme } from './theme.mjs';
       return;
     }
     box.hidden = false;
-    box.innerHTML = renderLatexInlineText(val);
+    box.innerHTML = renderPreview(val);
   }
 
   $('ed-toggle-preview').addEventListener('change', updateEditorPreview);
@@ -2389,6 +2503,7 @@ import { initializeTheme } from './theme.mjs';
           method: 'POST',
           body: JSON.stringify({
             blockId: sel.blockId,
+            endBlockId: sel.endBlockId,
             subsection: sel.subsection,
             quote: sel.quote,
             anchorStart: sel.anchorStart,
@@ -2457,7 +2572,47 @@ import { initializeTheme } from './theme.mjs';
     }
   });
 
-  // Show the note button for a selection within one source block.
+  const selectionBlockSelector = '[data-block-id], [data-block-group]';
+  const selectionBlockId = block => block.dataset.blockId ?? block.dataset.blockGroup;
+
+  function selectionBlock(node, offset, start) {
+    const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+    if (element === paperBody) {
+      let boundary = node === paperBody ? node.childNodes[start ? offset : offset - 1] : node;
+      while (boundary && !boundary.matches?.(selectionBlockSelector)) {
+        boundary = start ? boundary.nextSibling : boundary.previousSibling;
+      }
+      return boundary;
+    }
+    return element?.closest('[data-block-group]') || element?.closest('[data-block-id]');
+  }
+
+  function overlappingSelection(blocks, range, anchor) {
+    let selected;
+    for (const block of blocks) {
+      const id = selectionBlockId(block);
+      const replaced = block.dataset.replacedBy || block.querySelector('[data-replaced-by]')?.dataset.replacedBy;
+      if (replaced) return replaced;
+      const marks = [...block.querySelectorAll('[data-comment-id]')];
+      if (block.matches('[data-comment-id]')) marks.unshift(block);
+      for (const mark of marks) {
+        if (!range.intersectsNode(mark)) continue;
+        const commentId = mark.dataset.commentId;
+        if (!mark.matches('.ann-block-marked')) return commentId;
+        // A structured block is tinted in full, even when the anchor ends inside it.
+        if (!anchor) return commentId;
+        selected ??= locate(blocks.map(root => baseBlockHtml.get(selectionBlockId(root))),
+          { blockId: selectionBlockId(blocks[0]), ...anchor }, true);
+        const other = comments.find(comment => comment.id === commentId);
+        const match = other && commentAnchor(other);
+        const segmentAt = match => (match?.segments || [match]).find(segment => segment?.id === id);
+        const a = segmentAt(selected), b = segmentAt(match);
+        if (a && b && a.start < b.end && b.start < a.end) return commentId;
+      }
+    }
+    return null;
+  }
+
   let selectionTimer;
   function scheduleSelection() {
     clearTimeout(selectionTimer);
@@ -2469,34 +2624,34 @@ import { initializeTheme } from './theme.mjs';
         return;
       }
       const range = sel.getRangeAt(0);
-      const container = range.commonAncestorContainer.nodeType === 1
-        ? range.commonAncestorContainer
-        : range.commonAncestorContainer.parentElement;
-      const block = container && container.closest('[data-block-id]');
-      if (!block || block === paperReferences || !$('paper-stage').contains(block)) {
+      const first = selectionBlock(range.startContainer, range.startOffset, true);
+      const last = selectionBlock(range.endContainer, range.endOffset, false);
+      if (!first || !last || first === paperReferences || last === paperReferences || !paperStage.contains(first)) {
         selectionBtn.hidden = true;
         return;
       }
-
-      // Check if selection overlaps an existing annotation in this block
-      let overlapId = null;
-      const existingMarks = block.querySelectorAll('[data-comment-id]');
-      for (const m of existingMarks) {
-        try {
-          if (range.intersectsNode(m)) {
-            overlapId = m.dataset.commentId;
-            break;
-          }
-        } catch {}
+      let blocks = [first];
+      if (first !== last) {
+        if (first.parentElement !== paperBody || last.parentElement !== paperBody) {
+          selectionBtn.hidden = true;
+          return;
+        }
+        const order = [...paperBody.children].filter(block => block.matches(selectionBlockSelector));
+        blocks = order.slice(order.indexOf(first), order.indexOf(last) + 1);
+        if (blocks.includes(paperReferences)) {
+          selectionBtn.hidden = true;
+          return;
+        }
       }
-
-      const anchor = selectionAnchor(block, range);
+      const anchor = blocks.length > 1 ? selectionAnchorSpan(blocks, range) : selectionAnchor(first, range);
+      const overlapId = overlappingSelection(blocks, range, anchor);
       if (!anchor && !overlapId) { selectionBtn.hidden = true; return; }
-      if ($('paper-popover').contains(block)) navigation.pinFootnote();
+      if ($('paper-popover').contains(first)) navigation.pinFootnote();
       const rect = range.getBoundingClientRect();
+      const blockId = selectionBlockId(first);
       pendingSelection = {
-        blockId: block.dataset.blockId,
-        subsection: block.dataset.sub || '',
+        blockId,
+        subsection: baseBlockHtml.get(blockId)?.element.dataset.sub || '',
         ...anchor,
         overlapId,
       };
@@ -2528,7 +2683,7 @@ import { initializeTheme } from './theme.mjs';
   // Filters
   function setStatusFilter(status) {
     filterStatus = status;
-    for (const id of footnotePositions.keys()) reanchorBlock(id);
+    reanchorBlocks(footnotePositions.keys());
     $('status-filter').querySelectorAll('button').forEach(button => {
       button.classList.toggle('active', button.dataset.status === status);
     });
@@ -2580,7 +2735,7 @@ import { initializeTheme } from './theme.mjs';
           ${c.quote ? `<div class="diff-old">${renderLatexInlineText(c.quote)}</div>` : ''}
           ${info?.isDelete
             ? `<div class="diff-deleted">${t('deleteSentence')}</div>`
-            : `<div class="diff-new">${renderLatexInlineText(info?.text || '')}</div>`}
+            : `<div class="diff-new">${renderPreview(info?.text)}</div>`}
         </div>`;
     }).join('');
     list.querySelectorAll('[data-jump]').forEach((el) => {

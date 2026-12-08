@@ -371,7 +371,8 @@ export function pdfViewer({fetchPdfMap, fetchPdfBytes, isReady, getPaperHash, de
     const blocks = [];
     for (const group of [body, footnotes, references]) {
       for (const el of group.children) {
-        const id = el.dataset.blockId || el.id;
+        if (el.classList.contains('ann-replaced-hidden')) continue;
+        const id = el.dataset.blockGroup || el.dataset.blockId || el.id;
         const entry = map.blocks[id] || destinations.get(id);
         if (entry) blocks.push({id, el: el === references ? references.querySelector('h2') || references : el, entry});
       }

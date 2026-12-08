@@ -912,7 +912,8 @@ button, input, textarea, select {
 
 /* Annotation Highlights & Accepted In-Place Previews */
 mark.ann-mark,
-.ann-inline-marked {
+.ann-inline-marked,
+.ann-block-marked {
   background: rgba(245, 158, 11, 0.13);
   color: inherit;
   border-bottom: 2px solid #f59e0b;
@@ -922,10 +923,22 @@ mark.ann-mark,
   transition: background 0.12s, border-color 0.12s;
 }
 mark.ann-mark.is-active,
-.ann-inline-marked.is-active {
+.ann-inline-marked.is-active,
+.ann-block-marked.is-active {
   background: rgba(37, 99, 235, 0.17);
   border-bottom-color: #2563eb;
 }
+.ann-block-marked {
+  outline: 1px solid #f59e0b;
+  outline-offset: 2px;
+  padding-block: 6px;
+}
+.ann-block-marked.is-active { outline-color: var(--accent); }
+:is(.ann-block-marked, .ann-deleted) .paper-table-scroll { background: transparent; }
+.ann-block-group { display: flow-root; scroll-margin-top: 72px; }
+.ann-block-group > :is(.paper-p, .paper-list, h2, h3, h4):empty,
+[data-replaced-by].ann-replaced-hidden,
+.ann-removed-source { display: none; }
 .ann-accepted.is-active,
 .ann-deleted.is-active {
   box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.45);
@@ -937,6 +950,14 @@ mark.ann-mark.is-active,
   padding: 1px 3px;
   color: #064e3b;
   cursor: pointer;
+}
+.ann-accepted-block {
+  margin: 8px 0 13px;
+  padding: 8px 12px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+  scroll-margin-top: 72px;
 }
 .ann-deleted {
   background: rgba(239, 68, 68, 0.1);
@@ -1034,6 +1055,58 @@ mark.ann-mark.is-active,
   background-repeat: no-repeat;
 }
 .paper-table-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.latex-preview-table-wrap,
+.latex-preview-algo {
+  margin-block: .6em;
+  max-width: 100%;
+  white-space: normal;
+}
+.latex-preview-table-wrap .academic-table {
+  min-width: 0;
+  font-size: 1em;
+}
+.latex-preview-table-wrap caption {
+  padding: 0 0 .45em;
+  text-align: start;
+  font-weight: 650;
+}
+.latex-preview-table-wrap .paper-table-scroll { background: transparent; }
+.latex-preview-algo {
+  border-block: 2px solid var(--text-main);
+  font-size: .95em;
+  color: var(--text-main);
+}
+.latex-preview-algo-caption {
+  padding: .35em .55em;
+  border-bottom: 1px solid var(--border-strong);
+  font-weight: 650;
+}
+.latex-preview-algo-body { padding-block: .35em; overflow-x: auto; }
+.latex-preview-algo-line {
+  display: flex;
+  justify-content: space-between;
+  gap: .5em;
+  padding: .16em .55em;
+  padding-inline-start: calc(.55em + min(var(--indent) * 1em, 20%));
+  overflow-wrap: anywhere;
+}
+.latex-preview-algo-line > span:first-child { min-width: 0; }
+.latex-preview-algo-comment { color: var(--text-muted); text-align: end; }
+.latex-preview-h2, .latex-preview-h3, .latex-preview-para-lead {
+  margin: .6em 0 .25em;
+  font-family: var(--font-sans);
+  line-height: 1.35;
+  font-weight: 700;
+}
+.latex-preview-h2 { font-size: 1.2em; }
+.latex-preview-h3 { font-size: 1.08em; }
+.latex-preview-para-lead { font-style: italic; }
+.latex-preview-list { margin: .35em 0; padding-inline-start: 1.5em; }
+:is(.cc-sug-text, .ed-preview, .diff-new, .ann-accepted-block) { overflow-wrap: anywhere; }
+:is(.ed-preview, .diff-new, .ann-accepted-block) .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+}
 .academic-table, .ieee-table {
   width: 100%;
   border-collapse: collapse;
@@ -1106,6 +1179,7 @@ mark.ann-mark.is-active,
   font-size: 12.5px;
   color: var(--text-muted);
 }
+.paper-footnotes .entry-text { display: inline; }
 .paper-footnotes h3, .paper-references h2 {
   font-family: var(--font-sans);
   font-size: 14px;
@@ -2629,8 +2703,8 @@ mark.ann-mark.is-active,
 }
 :root[data-theme="dark"][data-pdf-paper="original"] .pdf-page canvas { filter: brightness(0.93); }
 
-:root[data-theme="dark"] :is(mark.ann-mark, .ann-inline-marked) { background: rgba(251, 191, 36, 0.18); }
-:root[data-theme="dark"] :is(mark.ann-mark, .ann-inline-marked).is-active {
+:root[data-theme="dark"] :is(mark.ann-mark, .ann-inline-marked, .ann-block-marked) { background: rgba(251, 191, 36, 0.18); }
+:root[data-theme="dark"] :is(mark.ann-mark, .ann-inline-marked, .ann-block-marked).is-active {
   background: rgba(96, 165, 250, 0.24);
   border-bottom-color: var(--accent);
 }

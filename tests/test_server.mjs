@@ -8,9 +8,10 @@ import { openDatabase } from '../src/adapters/sqlite.mjs';
 import { createApp } from '../src/core/app.mjs';
 import { demoFlush } from '../src/core/flushes.mjs';
 import { paperBlocks, plain } from '../src/core/paper.mjs';
-import { describe } from '../src/core/anchors.mjs';
+import { describe, locate } from '../src/core/anchors.mjs';
 import { formatShareFragment, parseShareFragment } from '../src/core/roles.mjs';
 import { importSnapshot, listPresence, touchPresence } from '../src/core/store.mjs';
+import { hasBlockLatex, renderLatexPreview } from '../public/latex-preview.mjs';
 
 test('inline math markup preserves source text for anchors', () => {
   assert.equal(plain('For <span class="math-inline" data-latex="x&#x27; &lt; y">$x&#x27; &lt; y$</span>.'),
@@ -24,6 +25,108 @@ test('anchor quotes preserve inline math and keep prose fallback snippets', () =
   assert.equal(anchor.anchorExact, quote);
   assert.equal(anchor.anchorStart, 'For , compare .');
   assert.equal(anchor.anchorEnd, anchor.anchorStart);
+});
+
+test('Multi-block anchors project exact and legacy ranges into individual blocks', () => {
+  const blocks = [
+    { id: 'p-1', text: 'Before selected text' },
+    { id: 'eq-1', text: '$x^2$ (1)' },
+    { id: 'p-2', text: 'Last words. After' },
+  ];
+  const text = blocks.map(block => block.text).join('\n');
+  const exact = 'selected text\n$x^2$ (1)\nLast words.';
+  const comment = {blockId: 'p-1', endBlockId: 'p-2', anchorExact: exact};
+  const match = {
+    id: 'p-1', endBlockId: 'p-2', text, start: 7, end: text.length - 6,
+    segments: [
+      {...blocks[0], start: 7, end: blocks[0].text.length},
+      {...blocks[1], start: 0, end: blocks[1].text.length},
+      {...blocks[2], start: 0, end: 11},
+    ],
+  };
+  assert.deepEqual(locate(blocks, comment, true), match);
+  assert.deepEqual(locate(blocks, { ...comment, anchorExact: '', anchorStart: 'selected text',
+    anchorEnd: 'Last words.' }, true), match);
+  assert.deepEqual(locate(blocks, {...comment, endBlockId: 'p-1', anchorExact: 'Before'}, true),
+    { ...blocks[0], start: 0, end: 6 });
+  const note = { id: 'fn-1', text: blocks[2].text };
+  assert.equal(locate([...blocks.slice(0, 2), note], {...comment, endBlockId: note.id}), null);
+  const shifted = blocks.map(block => ({ ...block, id: 'shifted-' + block.id }));
+  const repeated = shifted.map(block => ({ ...block, id: 'repeated-' + block.id }));
+  repeated[0].text = 'Different selected text';
+  assert.equal(locate([...repeated, ...shifted], comment), null);
+  assert.equal(locate([...repeated, ...shifted], {...comment, prefix: 'Before '}).id, shifted[0].id);
+  assert.equal(locate([...shifted, ...blocks], comment).id, blocks[0].id);
+  const repeatedEndpoints = [{id: 'one', text: 'Target repeated.'}, {id: 'two', text: 'Target again.'}];
+  assert.equal(locate(repeatedEndpoints, {blockId: 'one', endBlockId: 'two',
+    anchorStart: 'Target', anchorEnd: 'Target'}, true).segments[1].end, 6);
+});
+
+test('LaTeX previews render academic structures and escape suggestion and citation text', () => {
+  const formulas = [];
+  const render = source => renderLatexPreview(source, {
+    renderMath: (latex, display) => { formulas.push({latex, display}); return '<span class="fixture-math"></span>'; },
+    resolveCitation: key => key === 'known' ? 3 : '<citation>',
+  });
+  const table = String.raw`\begin{table}[t]
+    \centering\caption{Results <sample> with \emph{math}}\label{tab:result}
+    \resizebox{\textwidth}{!}{\begin{tabular*}{\textwidth}{lcp{2cm}r}
+      \toprule
+      \multicolumn{2}{c}{Heading} & More & Last \\
+      \cmidrule(lr){1-2}\midrule
+      \multirow{2}{*}{Group} & $\begin{matrix} a & b \\ c & d\end{matrix}$ & \textbf{A \& B} & 2 \\
+      & 1 & \underline{value} & 3 \\
+      \cline{2-4}\bottomrule
+    \end{tabular*}}
+  \end{table}`;
+  assert.ok(hasBlockLatex(table));
+  const tableHtml = render(table);
+  assert.match(tableHtml, /<caption>Results &lt;sample&gt; with <em>math<\/em><\/caption>/);
+  assert.match(tableHtml, /<table class="academic-table">.*<thead>/);
+  assert.match(tableHtml, /colspan="2" class="center solid-bottom"/);
+  assert.match(tableHtml, /rowspan="2" class="text">Group/);
+  assert.match(tableHtml, /<strong>A &amp; B<\/strong>/);
+  assert.match(tableHtml, /<td class="metric solid-bottom">3/);
+  assert.doesNotMatch(tableHtml, /\\(?:begin|caption|label|cline)/);
+  assert.deepEqual(formulas.splice(0), [{latex: String.raw`\begin{matrix} a & b \\ c & d\end{matrix}`, display: false}]);
+  assert.match(render(String.raw`\begin{tabularx}{\linewidth}{Xr} A & 1 \\ \hline \end{tabularx}`),
+    /<td class="metric solid-bottom">1<\/td>/);
+  assert.match(render(String.raw`\centering\resizebox{\textwidth}{!}{\begin{tabular}{l}A\end{tabular}}`),
+    /^<div class="latex-preview-table-wrap">.*<td class="text">A<\/td>.*<\/div>$/);
+
+  const algorithm = render(String.raw`\begin{algorithm}[ht]\caption{Find <x>}\label{alg:test}
+    \begin{algorithmic}[1]
+      \Require $x$ \Ensure $y$
+      \FOR{$i$ in $x$}
+        \If{$i > 0$} \State \RETURN{$i$} \Comment{<img src=x onerror=alert(1)>}
+        \ElsIf{$i < 0$} \State skip \Else \State stop \EndIf
+      \ENDFOR
+    \end{algorithmic}
+  \end{algorithm}
+  \paragraph*{Details} \subsection{More}
+  \begin{enumerate}\item First\begin{itemize}\item Nested\end{itemize}\item Second\end{enumerate}`);
+  assert.match(algorithm, /class="latex-preview-algo-caption">Find &lt;x&gt;/);
+  assert.match(algorithm, /--indent:2"><span><strong>return<\/strong>/);
+  assert.match(algorithm, /class="latex-preview-algo-comment">&lt;img/);
+  assert.match(algorithm, /class="latex-preview-para-lead">Details/);
+  assert.match(algorithm, /<h3 class="latex-preview-h3">More/);
+  assert.match(algorithm, /<ol[^>]*><li>First<ul[^>]*><li>Nested<\/li><\/ul><\/li><li>Second/);
+  assert.doesNotMatch(algorithm, /<img|\\(?:begin|Require|RETURN|Comment)/);
+  assert.equal(formulas.splice(0).length, 7);
+
+  render(String.raw`\begin{equation*} x^2 \label{eq:x} \end{equation*}
+    \begin{align} a &= b \\ c &= d \end{align}
+    \begin{gather*} a \\ b \end{gather*} \[ z \] $$ w $$`);
+  assert.deepEqual(formulas.splice(0), [
+    {latex: 'x^2', display: true},
+    {latex: String.raw`\begin{aligned}a &= b \\ c &= d\end{aligned}`, display: true},
+    {latex: String.raw`\begin{gathered}a \\ b\end{gathered}`, display: true},
+    {latex: 'z', display: true}, {latex: ' w ', display: true},
+  ]);
+  assert.equal(render(String.raw`<script> \cite{known,other} \texttt{a\_b} \% \$ \# --`),
+    '&lt;script&gt; [3, &lt;citation&gt;] <code>a_b</code> % $ # –');
+  assert.equal(renderLatexPreview(String.raw`<b> \paragraph{Title}`, {block: false}), '&lt;b&gt; \\paragraph{Title}');
+  assert.equal(hasBlockLatex(String.raw`\textbf{Inline} \\section{Escaped}`), false);
 });
 
 const paper = {
@@ -777,6 +880,63 @@ test('Competing annotations serialize through the revision check', async t => {
   assert.equal((await expect(await call('/api/state', { token }))).comments.length, 1);
 });
 
+test('Comments reserve each block segment and keep their endpoints after paper sync', async t => {
+  const original = {...paper, blocks: [
+    {id: 'p-1', type: 'paragraph', html: 'Untouched opening. Selected tail.'},
+    {id: 'eq-1', type: 'equation', latex: 'x^2', number: '1'},
+    {id: 'p-2', type: 'paragraph', html: 'Shared words. Untouched ending.'},
+    {id: 'p-3', type: 'paragraph', html: 'Shared words.'},
+  ]};
+  const { call, sync, db } = fixture(t, 'none', {}, {seedPaper: original});
+  const token = await guest(call);
+  const create = async (body, status = 201, code) =>
+    expect(await call('/api/comments', {body, token}), status, code);
+  const inEnding = anchored('Shared words.', {blockId: 'p-2'});
+  const {comment: single} = await create({...inEnding, endBlockId: 'p-2'});
+  assert.equal(Object.hasOwn(single, 'endBlockId'), false);
+
+  const exact = 'Selected tail.\n$x^2$ (1)\nShared words.';
+  const selection = anchored(exact, {endBlockId: 'p-2', anchorExact: exact, suggestion: 'New passage.'});
+  assert.equal((await create(selection, 409, 'ERR_OVERLAP')).commentId, single.id);
+  await expect(await call('/api/comments/' + single.id, {method: 'DELETE', token}));
+  const {comment: span} = await create(selection);
+  assert.equal(span.endBlockId, 'p-2');
+  assert.equal(span.prefix, 'Untouched opening. ');
+  assert.equal(span.suffix, ' Untouched ending.');
+  const saved = db.prepare('SELECT payload FROM review_comments WHERE id=?').bind(span.id).first();
+  assert.equal(JSON.parse(saved.payload).endBlockId, 'p-2');
+  assert.equal((await create(inEnding, 409, 'ERR_OVERLAP')).commentId, span.id);
+  assert.equal((await create(anchored('$x^2$', {blockId: 'eq-1', anchorExact: '$x^2$'}), 409, 'ERR_OVERLAP')).commentId, span.id);
+  const {comment: adjacent} = await create(anchored('Untouched ending.', {blockId: 'p-2'}));
+  const {comment: duplicate} = await create(anchored('Shared words.', {blockId: 'p-3'}));
+
+  const changed = {...original, blocks: original.blocks.slice(0, 3).map((block, index) => ({
+    ...block, id: 'new-' + index,
+  }))};
+  const result = await expect(await sync('/api/sync/paper', {body: {paper_data: changed}}));
+  assert.deepEqual(result.orphaned, [duplicate.id]);
+  const synced = await expect(await call('/api/comments/' + span.id, {token}));
+  assert.equal(synced.comment.blockId, 'new-0');
+  assert.equal(synced.comment.endBlockId, 'new-2');
+  assert.equal(synced.comment.anchorExact, exact);
+  assert.equal(synced.comment.anchorStatus, 'anchored');
+  const {comment: movedAdjacent} = await expect(await call('/api/comments/' + adjacent.id, {token}));
+  assert.equal(movedAdjacent.blockId, 'new-2');
+  assert.equal(Object.hasOwn(movedAdjacent, 'endBlockId'), false);
+});
+
+test('Comment sync can add and clear a multi-block endpoint', async t => {
+  const { sync } = fixture(t, 'none');
+  const update = async fields => expect(await sync('/api/sync/comments', {body: {comments: [{id: 'ai-span', ...fields}]}}));
+  await update(anchored('Gamma survives.', {anchorExact: 'Gamma survives.'}));
+  await update({endBlockId: 'p-2', anchorExact: 'Gamma survives.\nAnother paragraph.'});
+  assert.equal((await expect(await sync('/api/state'))).comments[0].endBlockId, 'p-2');
+  await update({endBlockId: '', anchorExact: 'Gamma survives.'});
+  const single = (await expect(await sync('/api/state'))).comments[0];
+  assert.equal(Object.hasOwn(single, 'endBlockId'), false);
+  assert.equal(single.anchorStatus, 'anchored');
+});
+
 test('Paper and comment sync preserve replies, re-anchor survivors, track orphans and archive applied threads', async t => {
   const { sync, db } = fixture(t, 'none', { }, { seedComments: [
     { id: 'seed', ...anchored('Gamma survives'), replies: [{ id: 'seed-reply', text: 'A seed reply' }] },
@@ -1084,9 +1244,11 @@ test('Built Worker serves bundled assets and runs the same core against a D1-com
   const db = openDatabase(':memory:', new URL('../dist/worker/drizzle/0000_init.sql', import.meta.url));
   t.after(() => db.close());
   const env = { DB: db, AUTH_MODE: 'none' };
-  const asset = await worker.fetch(new Request('https://worker.test/anchors.mjs'), env);
-  assert.equal(asset.status, 200);
-  assert.equal(await asset.text(), await readFile(new URL('../public/anchors.mjs', import.meta.url), 'utf8'));
+  for (const path of ['anchors.mjs', 'latex-preview.mjs']) {
+    const asset = await worker.fetch(new Request('https://worker.test/' + path), env);
+    assert.equal(asset.status, 200);
+    assert.equal(await asset.text(), await readFile(new URL('../public/' + path, import.meta.url), 'utf8'));
+  }
   for (const path of ['core/roles.mjs', 'core/roles.json']) {
     const module = await worker.fetch(new Request('https://worker.test/' + path), env);
     assert.equal(module.status, 200);

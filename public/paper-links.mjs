@@ -237,11 +237,18 @@ export function paperNavigation({body, footnotes, references, popover, highlight
   }
 
   function jump(target) {
+    const id = target.id;
+    if (target.dataset.replacedBy) {
+      const commentId = CSS.escape(target.dataset.replacedBy);
+      target = body.querySelector(`.ann-accepted-block[data-comment-id="${commentId}"]`) || target;
+    } else if (target.dataset.blockId && target.parentElement.matches('[data-block-group]')) {
+      target = target.parentElement;
+    }
     onJump();
     close();
     alignAfterScroll(target, () => stage.getBoundingClientRect().top + (parseFloat(getComputedStyle(target).scrollMarginTop) || 0), () => highlight(target));
     if (!target.hasAttribute('tabindex') && !target.matches('a[href]')) target.tabIndex = -1;
-    if (location.hash !== '#' + target.id) history.pushState(null, '', '#' + target.id);
+    if (location.hash !== '#' + id) history.pushState(null, '', '#' + id);
     target.focus({preventScroll: true});
     target.scrollIntoView({block: 'start', inline: 'nearest',
       behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'});
