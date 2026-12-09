@@ -109,7 +109,7 @@ See [docs/workflow.md](./docs/workflow.md) for details.
 - **Workflow, Thread Lifecycle & LaTeX Compilation**: [docs/workflow.md](./docs/workflow.md)
 - **Authentication & DB Sync**: [docs/auth-and-sync.md](./docs/auth-and-sync.md)
 - **Deployment Guides**: [Local Node](./docs/deploy/local.md) · [Cloudflare Workers + D1](./docs/deploy/cloudflare.md) · [ChatGPT Sites](./docs/deploy/chatgpt-sites.md) · [Docker / Cloud Run / VPS](./docs/deploy/docker-cloud.md)
-- **IDE & Agent Host Integrations**: [Overview](./integrations/README.md) · [T3 Code](./docs/integrations/t3code.md) · [Orca](./docs/integrations/orca.md)
+- **IDE & Agent Host Integrations**: [Overview](./integrations/README.md) · [T3 Code](./docs/integrations/t3code.md) · [Orca](./docs/integrations/orca.md) · [Antigravity](./docs/integrations/antigravity.md)
 
 ---
 

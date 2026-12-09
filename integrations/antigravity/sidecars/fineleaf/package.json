@@ -1,0 +1,17 @@
+{
+  "name": "fineleaf-antigravity-sidecar",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Antigravity Sidecar UI host and classic IIFE bundler for Fineleaf",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "build": "node build-bundle.mjs",
+    "start": "node server.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}

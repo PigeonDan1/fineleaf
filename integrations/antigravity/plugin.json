@@ -1,0 +1,12 @@
+{
+  "name": "fineleaf",
+  "displayName": "Fineleaf Paper Review",
+  "version": "0.1.0",
+  "description": "Embed Fineleaf's 4-pane synchronized LaTeX and PDF review workspace natively inside Antigravity's side pane, with a bundled human-agent polishing workflow.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Set up Fineleaf in the Antigravity side pane for my LaTeX manuscript",
+    "Pull my Fineleaf review comments, apply accepted suggestions to main.tex, and sync the updated PDF",
+    "Open the Fineleaf paper review workspace in the side pane"
+  ]
+}

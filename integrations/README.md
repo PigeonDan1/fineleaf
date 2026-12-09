@@ -24,7 +24,7 @@ docs/
 |---|---|---|---|
 | **T3 Code** | [`docs/integrations/t3code.md`](../docs/integrations/t3code.md) | [`integrations/t3code/`](./t3code/) | Native Chromium preview pane (`http://127.0.0.1:<port>`); project script template only |
 | **Orca** | [`docs/integrations/orca.md`](../docs/integrations/orca.md) | *(docs only)* | Native Chromium split browser beside agent worktrees; no custom WebView plugin SDK required |
-| **Antigravity** | *(planned — see [#25](https://github.com/whk-sjtu/fineleaf/issues/25))* | `integrations/antigravity/` | Sidecar WebView host (`plugin://` classic IIFE bundle + dual-listener token bridge) |
+| **Antigravity** | [`docs/integrations/antigravity.md`](../docs/integrations/antigravity.md) | [`integrations/antigravity/`](./antigravity/) | Sidecar WebView host (`plugin://` classic IIFE bundle + dual-listener token bridge) |
 
 ---
 

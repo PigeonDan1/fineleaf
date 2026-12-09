@@ -1,0 +1,6 @@
+# Local user configuration & generated bundles (never commit)
+config.local.json
+*.local.json
+dist/
+node_modules/
+package-lock.json
