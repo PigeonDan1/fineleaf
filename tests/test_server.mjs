@@ -1225,12 +1225,14 @@ test('Generic document blocks validate and the public and server anchor code is 
       html: '<table class="academic-table"><colgroup span="2"></colgroup><thead><tr>' +
         '<th class="partial-rule" colspan="2" scope="colgroup">Metrics</th></tr></thead>' +
         '<tbody><tr><th scope="row">A</th><td>1</td></tr></tbody>' +
-        '<tbody><tr class="group-divider"><th scope="row">B</th><td>2</td></tr></tbody></table>' },
+        '<tbody><tr class="group-divider"><th scope="row">B</th><td>2</td></tr></tbody>' +
+        '<tfoot><tr><td colspan="2">Table footer note</td></tr></tfoot></table>' },
     { id: 'references', type: 'references', anchor: 'references', section: '', subsection: '' },
     { id: 'appendix', type: 'section', title: 'Appendix', plain_title: 'Appendix', number: '', anchor: 'appendix' },
   ], references: [{ num: 1, key: 'example', text: 'A reference.' }] };
   const blocks = paperBlocks(doc);
   assert.equal(blocks.length, 7);
+  assert.match(blocks[3].text, /Table footer note/);
   assert.deepEqual(blocks.slice(4, 6), [{ id: 'references', text: 'References' }, { id: 'appendix', text: 'Appendix' }]);
   assert.throws(() => paperBlocks({ ...doc, blocks: [{ id: 'bad', type: 'paragraph', html: '<img src=x>' }] }));
   assert.deepEqual(await readFile(new URL('../src/core/anchors.mjs', import.meta.url)),

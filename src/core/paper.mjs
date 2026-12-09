@@ -2,7 +2,7 @@ import { projection } from './anchors.mjs';
 
 const safeId = /^[\w.:-]+$/;
 export const validId = id => typeof id === 'string' && safeId.test(id) && id.length <= 160;
-const tags = new Set('span a em strong sup sub table colgroup thead tbody tr td th br i b u'.split(' '));
+const tags = new Set('span a em strong sup sub table colgroup thead tbody tfoot tr td th br i b u'.split(' '));
 const entities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
 export function plain(html = '') {
   if (typeof html !== 'string') throw Error('Invalid paper markup');
