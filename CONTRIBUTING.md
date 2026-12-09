@@ -26,6 +26,10 @@ npm run build:worker
 npm run test:browser
 ```
 
+## Host Integrations
+
+IDE and agent-workspace integrations live in `integrations/<host>/` (only when host-specific manifests, bridge code, or config templates are needed) paired with a dedicated guide in `docs/integrations/<host>.md`. Keep root `package.json` dependency-free and reference `../../public/` and `../../src/core/` directly rather than vendoring copies. See [integrations/README.md](./integrations/README.md) for the full contract.
+
 ## Submitting Changes
 
 - Ensure zero project-specific test fixtures or secrets are committed.
