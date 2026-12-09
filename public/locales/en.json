@@ -89,6 +89,7 @@
   "collaboratorWithRole": "{name} ({role})",
   "closeToc": "Close table of contents",
   "closeNotes": "Close notes",
+  "savingNote": "Saving…",
   "firstPending": "First pending",
   "nextPending": "Next pending",
   "noPending": "No notes pending your review",
@@ -254,5 +255,6 @@
   "ERR_PDF_PAPER_VERSION": "The PDF map belongs to a different paper version.",
   "ERR_PDF_NOT_FOUND": "No PDF has been uploaded.",
   "ERR_PDF_VERSION": "The PDF changed. Reopen it to load the latest version.",
+  "saveUnconfirmed": "Save unconfirmed. Checking for updates…",
   "ERR_NETWORK": "Could not connect. Try again."
 }

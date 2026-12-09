@@ -29,14 +29,15 @@ export const isActiveFlush = flush => activeStatuses.includes(flush.status);
 const FLUSH_NOTE_LIMIT = 2000;
 const SUMMARY_LIMIT = 1000;
 
-export async function flushSchemaIsCurrent(db) {
-  const { results } = await db.prepare("SELECT name,sql FROM sqlite_master WHERE tbl_name='review_flushes'").all();
-  const definitions = new Map(results.map(({name, sql}) => [name, squash(sql)]));
-  if (definitions.get('review_flushes') !== squash(table) ||
-      definitions.get('review_flushes_active') !== squash(activeIndex)) return false;
-  const invalid = await db.prepare(`SELECT 1 FROM review_flushes WHERE status IS NULL
-    OR status NOT IN (${statuses.map(() => '?').join(',')}) LIMIT 1`).bind(...statuses).first();
-  return !invalid;
+export function hasFlushSchema(rows) {
+  const definitions = new Map(rows.map(({name, sql}) => [name, squash(sql)]));
+  return definitions.get('review_flushes') === squash(table) &&
+    definitions.get('review_flushes_active') === squash(activeIndex);
+}
+
+export function invalidFlushStatus(db) {
+  return db.prepare(`SELECT 1 FROM review_flushes WHERE status IS NULL
+    OR status NOT IN (${statuses.map(() => '?').join(',')}) LIMIT 1`).bind(...statuses);
 }
 
 function validText(value, limit) {

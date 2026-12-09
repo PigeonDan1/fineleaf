@@ -1,5 +1,5 @@
 import { decode64, encode64, encoder, fail, sha256 } from './http.mjs';
-import { flushSchemaIsCurrent } from './flushes.mjs';
+import { hasFlushSchema, invalidFlushStatus } from './flushes.mjs';
 import { formatShareFragment, identity, isRole, roles, shareRoles } from './roles.mjs';
 import { snapshotEpoch, touchPresence } from './store.mjs';
 
@@ -23,17 +23,23 @@ const ownerIndex = "CREATEUNIQUEINDEXreview_users_single_ownerONreview_users(rol
 const unsupportedSchema = () => fail('ERR_SCHEMA_UNSUPPORTED', 'Initialize a database with the current Fineleaf schema', 503);
 
 export async function requireCurrentSchema(db) {
-  const { results } = await db.prepare(`SELECT name, sql FROM sqlite_master WHERE tbl_name='review_users'
-    AND name IN ('review_users', 'review_users_single_owner')`).all();
-  const definitions = new Map(results.map(({ name, sql }) => [name, sql?.replace(/\s+/g, '')]));
+  const [schema, columns] = await db.batch([
+    db.prepare(`SELECT name, sql FROM sqlite_master WHERE tbl_name IN ('review_users', 'review_flushes')
+      AND name IN ('review_users', 'review_users_single_owner', 'review_flushes', 'review_flushes_active')`),
+    db.prepare('PRAGMA table_info(review_users)'),
+  ]);
+  const definitions = new Map(schema.results.map(({name, sql}) => [name, sql?.replace(/\s+/g, '')]));
+  const names = new Set(columns.results.map(({name}) => name));
   if (!definitions.get('review_users')?.includes(roleCheck) ||
-      definitions.get('review_users_single_owner') !== ownerIndex) unsupportedSchema();
-  const columns = await db.prepare('PRAGMA table_info(review_users)').all();
-  const columnNames = new Set(columns.results.map(({ name }) => name));
-  if (![...userFields, 'password_hash'].every(name => columnNames.has(name))) unsupportedSchema();
-  const invalid = await db.prepare(`SELECT 1 FROM review_users
-    WHERE role IS NULL OR role NOT IN (${roles.map(() => '?').join(',')}) LIMIT 1`).bind(...roles).first();
-  if (invalid || !await flushSchemaIsCurrent(db)) unsupportedSchema();
+      definitions.get('review_users_single_owner') !== ownerIndex ||
+      ![...userFields, 'password_hash'].every(name => names.has(name)) ||
+      !hasFlushSchema(schema.results)) unsupportedSchema();
+  const [users, flushes] = await db.batch([
+    db.prepare(`SELECT 1 FROM review_users WHERE role IS NULL
+      OR role NOT IN (${roles.map(() => '?').join(',')}) LIMIT 1`).bind(...roles),
+    invalidFlushStatus(db),
+  ]);
+  if (users.results.length || flushes.results.length) unsupportedSchema();
 }
 
 export async function settings(env) {

@@ -10,7 +10,7 @@ const headingTags = {
 };
 const inlineTags = { textit: 'em', emph: 'em', textbf: 'strong', texttt: 'code', underline: 'u' };
 const symbols = '%&_$#{}';
-const escape = text => text.replace(/[&<>"']/g, char => ({
+export const escapeHtml = text => String(text ?? '').replace(/[&<>"']/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 })[char]);
 
@@ -333,12 +333,12 @@ export function hasBlockLatex(text) {
 // The math renderer returns trusted markup. Citation values are always treated as text.
 export function renderLatexPreview(text, { renderMath, resolveCitation, block = true } = {}) {
   const math = (latex, display, fallback) => {
-    const html = renderMath?.(latex, display, fallback) ?? escape(fallback);
+    const html = renderMath?.(latex, display, fallback) ?? escapeHtml(fallback);
     return display ? '<span class="math-display-block">' + html + '</span>' : html;
   };
 
   function render(source, allowBlocks, depth = 0) {
-    if (depth >= 32) return escape(source);
+    if (depth >= 32) return escapeHtml(source);
     const inline = text => render(text, false, depth + 1);
     const nested = text => render(text, true, depth + 1);
     const tokens = /~?\\cite(?![a-zA-Z])|\\([a-zA-Z]+|.)|\$/gs;
@@ -360,10 +360,10 @@ export function renderLatexPreview(text, { renderMath, resolveCitation, block = 
           end = keys.end;
           html = '[' + keys.text.split(',').map(key => {
             const value = key.trim();
-            return escape(String(resolveCitation?.(value) ?? value));
+            return escapeHtml(String(resolveCitation?.(value) ?? value));
           }).join(', ') + ']';
         }
-      } else if (command && symbols.includes(command)) html = escape(command);
+      } else if (command && symbols.includes(command)) html = escapeHtml(command);
       else if (Object.hasOwn(inlineTags, command)) {
         const arg = group(source, end);
         if (arg) {
@@ -418,10 +418,10 @@ export function renderLatexPreview(text, { renderMath, resolveCitation, block = 
         }
       }
       if (html == null) continue;
-      parts.push(escape(source.slice(start, at)).replace(/--/g, '–'), html);
+      parts.push(escapeHtml(source.slice(start, at)).replace(/--/g, '–'), html);
       start = tokens.lastIndex = end;
     }
-    return parts.join('') + escape(source.slice(start)).replace(/--/g, '–');
+    return parts.join('') + escapeHtml(source.slice(start)).replace(/--/g, '–');
   }
 
   return render(String(text ?? ''), block);

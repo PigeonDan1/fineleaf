@@ -384,17 +384,26 @@ Then configure paper.config.json, verify the parsed paper and PDF map, start or 
       const promptEl = document.getElementById('agent-prompt');
       const deployCard = document.getElementById('deploy-card');
       let copyTimer;
-      copyBtn?.addEventListener('click', () => {
-        const text = promptEl?.textContent || '';
-        navigator.clipboard?.writeText(text).then(() => {
-          clearTimeout(copyTimer);
-          if (copyLabel) copyLabel.textContent = 'Copied';
+      copyBtn?.addEventListener('click', async () => {
+        if (copyBtn.disabled) return;
+        clearTimeout(copyTimer);
+        copyBtn.disabled = true;
+        copyBtn.setAttribute('aria-busy', 'true');
+        copyLabel.textContent = 'Copying…';
+        try {
+          await navigator.clipboard.writeText(promptEl.textContent);
+          copyLabel.textContent = 'Copied';
           copyBtn.classList.add('is-copied');
+        } catch {
+          copyLabel.textContent = 'Copy failed';
+        } finally {
+          copyBtn.disabled = false;
+          copyBtn.removeAttribute('aria-busy');
           copyTimer = setTimeout(() => {
-            if (copyLabel) copyLabel.textContent = 'Copy Prompt';
+            copyLabel.textContent = 'Copy Prompt';
             copyBtn.classList.remove('is-copied');
           }, 2000);
-        }).catch(() => {});
+        }
       });
 
       document.querySelectorAll('a[href="#deploy-agent"]').forEach((link) => {

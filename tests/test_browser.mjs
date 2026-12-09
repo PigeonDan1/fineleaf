@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { checkReviewWorkflows } from './browser-review-workflows.mjs';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
@@ -69,6 +70,7 @@ async function checkedPage(run, options = {}) {
     colorScheme = 'light',
     invalidPasscode = false,
     renameConflict = false,
+    overlapConflict = false,
     expiredNoneRename = false,
     expectedUnauthorizedPaths = [],
     permissions = [],
@@ -81,11 +83,13 @@ async function checkedPage(run, options = {}) {
   const errors = [];
   let expectedUnauthorized = 0;
   let expectedRenameConflicts = 0;
+  let expectedOverlaps = 0;
   let expectedExpiredRenames = 0;
   const matchedUnauthorizedPaths = [];
   function expectedErrorStatus(url, status) {
     const pathname = new URL(url).pathname;
     if (invalidPasscode && status === 401 && pathname === '/api/auth/login') return 'passcode';
+    if (overlapConflict && status === 409 && pathname === '/api/comments') return 'overlap';
     if (renameConflict && status === 409 && pathname === '/api/auth/me') return 'rename';
     if (expiredNoneRename && status === 401 && pathname === '/api/auth/me') return 'expiredNoneRename';
     if (status === 401 && expectedUnauthorizedPaths.includes(pathname)) return 'expected401:' + pathname;
@@ -112,6 +116,7 @@ async function checkedPage(run, options = {}) {
   page.on('response', response => {
     const kind = expectedErrorStatus(response.url(), response.status());
     if (kind === 'passcode') expectedUnauthorized++;
+    else if (kind === 'overlap') expectedOverlaps++;
     else if (kind === 'rename') expectedRenameConflicts++;
     else if (kind === 'expiredNoneRename') expectedExpiredRenames++;
     else if (kind?.startsWith('expected401:')) matchedUnauthorizedPaths.push(kind.slice('expected401:'.length));
@@ -122,6 +127,7 @@ async function checkedPage(run, options = {}) {
     assert.deepEqual(errors, []);
     assert.equal(expectedUnauthorized, invalidPasscode ? 1 : 0);
     assert.equal(expectedRenameConflicts, renameConflict ? 1 : 0);
+    assert.equal(expectedOverlaps, overlapConflict ? 1 : 0);
     assert.equal(expectedExpiredRenames, expiredNoneRename ? 1 : 0);
     assert.deepEqual(matchedUnauthorizedPaths.slice().sort(), expectedUnauthorizedPaths.slice().sort());
   } catch (error) {
@@ -1540,7 +1546,7 @@ async function selectText(page, selector, phrase) {
   await visible(page, '#selection-btn');
 }
 
-async function postNote(page, selector, phrase, title, suggestion) {
+async function postNote(page, selector, phrase, title, suggestion, {waitForSave = true} = {}) {
   await selectText(page, selector, phrase);
   await page.locator('#selection-btn').click();
   await page.locator('#ed-title').fill(title);
@@ -1548,8 +1554,111 @@ async function postNote(page, selector, phrase, title, suggestion) {
   if (suggestion) await page.locator('#ed-suggestion').fill(suggestion);
   await page.locator('#editor-submit').click();
   const card = page.locator('.comment-card').filter({has:page.getByText(title, {exact:true})});
-  await card.waitFor();
+  if (waitForSave) await card.and(page.locator('.comment-card:not([aria-busy="true"])')).waitFor();
+  else await card.waitFor();
   return card;
+}
+
+async function checkDelayedThreadWrites() {
+  const server = await live('none');
+  try {
+    const origin = address(server);
+    await upload(origin);
+    await checkedPage(async page => {
+      await page.addInitScript(() => {
+        const transport = window.fetch;
+        window.writesObserved = 0;
+        window.fetch = async (...args) => {
+          if (String(args[0]).includes('api/comments') && args[1]?.method) {
+            window.writesObserved++;
+            if (window.holdWrite) {
+              const success = await new Promise(resolve => { window.releaseWrite = resolve; });
+              if (!success) throw Error('offline');
+            }
+          }
+          const result = await transport(...args);
+          if (window.holdPostResponse && args[1]?.method === 'POST' && args[0] === './api/comments') {
+            await new Promise(resolve => { window.confirmPost = resolve; });
+          }
+          return result;
+        };
+      });
+      await page.goto(origin + '/?lang=en&panes=text,comments');
+      await visible(page, plainBlock);
+      await page.evaluate(() => { window.holdWrite = true; });
+      const card = await postNote(page, plainBlock, plainPhrase, 'Draft title', 'Use $x^2$.', {waitForSave: false});
+      assert.equal(await card.getAttribute('aria-busy'), 'true');
+      assert.equal(await card.locator('[data-accept-source]').isDisabled(), true);
+      await page.evaluate(() => document.querySelector('#editor-form').requestSubmit());
+      assert.equal(await page.evaluate(() => window.writesObserved), 1);
+      await page.evaluate(() => window.releaseWrite(false));
+      await visible(page, '#editor-overlay');
+      assert.equal(await page.locator('#ed-suggestion').inputValue(), 'Use $x^2$.');
+      assert.equal(await page.locator('#ed-title').inputValue(), 'Draft title');
+      await countIs(page, '.comment-card, .ann-mark', 0);
+      await page.evaluate(() => { window.holdWrite = false; window.holdPostResponse = true; });
+      await page.locator('#editor-submit').click();
+      await page.waitForFunction(() => !!window.confirmPost);
+      const otherBlock = paper.blocks.find(b => b.type === 'paragraph' && !['p-sec-1-2','p-sec-1-3'].includes(b.id) &&
+        /^[\w ,.-]{35}/.test(b.html));
+      const other = await page.request.post(origin + '/api/comments', {headers: {'X-Sync-Key': syncKey},
+        data: {blockId: otherBlock.id, quote: otherBlock.html.slice(0, 35), title: 'Other thread', comment: 'Review this.'}});
+      assert.equal(other.status(), 201);
+      await page.getByText('Other thread', {exact:true}).waitFor({timeout:12000});
+      assert.equal(await card.count(), 1);
+      assert.equal(await card.getAttribute('aria-busy'), 'true');
+      await page.evaluate(() => { window.holdPostResponse = false; window.confirmPost(); });
+      await countIs(page, '.comment-card[aria-busy]', 0);
+      const original = await card.elementHandle();
+      await page.evaluate(() => { window.holdWrite = true; });
+      await card.locator('[data-act-edit]').click();
+      await card.locator('[data-accept-source]').evaluate(button => button.click());
+      await page.locator('#editor-submit').click();
+      await textIs(page, '#toast', 'Saving…');
+      await page.locator('#editor-cancel').click();
+      await visible(page, '.ann-accepted');
+      assert.equal(await original.evaluate(node => node.isConnected && node.matches('.is-accepted[aria-busy]')), true);
+      await card.locator('[data-accept-source]').evaluate(button => button.click());
+      assert.equal(await page.evaluate(() => window.writesObserved), 3);
+      await page.evaluate(() => window.releaseWrite(false));
+      await visible(page, '.ann-mark');
+      await countIs(page, '.ann-accepted, .is-accepted, .comment-card[aria-busy]', 0);
+      assert.equal(await original.evaluate(node => node.isConnected), true);
+      await card.locator('[data-act-reply]').click();
+      await card.locator('textarea[name=text]').fill('Keep my reply');
+      await card.locator('form button[type=submit]').click();
+      await visible(page, '.comment-card[aria-busy] .reply-item');
+      await page.evaluate(() => window.releaseWrite(false));
+      await visible(page, 'form[data-reply-form]');
+      assert.equal(await card.locator('textarea[name=text]').inputValue(), 'Keep my reply');
+      await countIs(page, '.reply-item', 0);
+      const form = await card.locator('form').elementHandle();
+      await page.locator('#status-filter [data-status=open]').click();
+      assert.equal(await form.evaluate(node => node.isConnected), true);
+      // A collaborator can claim the selection between opening and submitting the editor.
+      const blockId = 'p-sec-1-2', quote = 'Recurrent models';
+      await postNote(page, `#paper-body [data-block-id="${blockId}"]`, quote, 'My draft', 'Alternative', {waitForSave: false});
+      const remote = await page.request.post(origin + '/api/comments', {headers: {'X-Sync-Key': syncKey},
+        data: {blockId, quote, title: 'Concurrent note', comment: 'Discuss this selection.'}});
+      assert.equal(remote.status(), 201);
+      const {comment} = await remote.json();
+      await card.locator('[data-act-edit]').click();
+      await page.evaluate(() => window.releaseWrite(true));
+      await countIs(page, '.comment-card[aria-busy]', 0);
+      assert.equal(await page.locator('#ed-title').inputValue(), 'Draft title');
+      await page.locator('#editor-cancel').click();
+      await visible(page, `.comment-card.is-active[data-comment-id="${comment.id}"]`);
+      assert.equal(await page.locator('#ed-title').inputValue(), 'My draft');
+      await page.locator('#ed-title').fill('Keep edited recovery');
+      await card.locator('[data-act-edit]').evaluate(button => button.click());
+      await page.locator('#editor-cancel').click();
+      assert.equal(await page.locator('#ed-title').inputValue(), 'Keep edited recovery');
+      await countIs(page, '.comment-card[aria-busy]', 0);
+    }, {viewport:{width:1440, height:900}, overlapConflict:true});
+    console.log('PASS delayed writes: provisional post, rollback, retained drafts, duplicate clicks, card and filter identity');
+  } finally {
+    await new Promise(done => server.close(done));
+  }
 }
 
 async function checkMultiBlockPreviews() {
@@ -1708,6 +1817,15 @@ async function checkMultiBlockPreviews() {
         const group = page.locator('[data-block-group="p-single"]');
         await group.locator('.ann-accepted-block + p').getByText('After.').waitFor();
         assert.equal(await group.locator('p').first().textContent(), 'Before. ');
+        const suffixCard = await postNote(page, '[data-block-group="p-single"]', 'After.', 'Suffix note', 'Next.');
+        await countIs(page, '.comment-card[aria-busy]', 0);
+        const suffixId = await suffixCard.getAttribute('data-comment-id');
+        const suffixMark = group.locator('.ann-accepted-block + p mark');
+        assert.equal(await suffixMark.getAttribute('data-comment-id'), suffixId);
+        await single.locator('.cc-title').click();
+        await suffixMark.click();
+        assert.match(await suffixCard.getAttribute('class'), /is-active/);
+        await single.locator('.cc-title').click();
         await single.getByRole('button', {name: 'Undo', exact: true}).click();
         await textIs(page, block('p-single'), fixture.blocks.at(-1).html);
         await noOverflow(page, workspace);
@@ -1893,6 +2011,8 @@ try {
     assert.ok(reply.suggestion);
   }
 
+  await checkReviewWorkflows({live, address, checkedPage, postNote, syncKey});
+  await checkDelayedThreadWrites();
   await checkMultiBlockPreviews();
 
   const none = await live('none', {FINELEAF_DEFAULT_LANG:'zh-CN'});
@@ -2225,6 +2345,9 @@ try {
       const delivered = page.waitForResponse(shareRoute);
       try {
         assert.equal(await ready.promise, 200);
+        await visible(page, '#share-links-dialog');
+        await textIs(page, '#share-links-hint', 'Loading…');
+        await page.locator('#share-links-close').click();
         await openUserMenu(page);
         await page.locator('#btn-logout').click();
         await visible(page, '#auth-gate');
@@ -3256,6 +3379,7 @@ try {
         assert.equal(await r1Card.locator('[data-act-edit]').count(), 1);
         assert.equal(await r1Card.locator('[data-act-delete]').count(), 1);
 
+        await countIs(tab2, '.comment-card[aria-busy]', 0);
         const sharedDemoState = await readDemoState(tab2);
         assert.equal('username' in sharedDemoState, false);
         assert.equal('role' in sharedDemoState, false);
@@ -3295,6 +3419,8 @@ try {
         assert.equal(await r2Card.locator('[data-act-edit]').count(), 1);
         assert.equal(await r2Card.locator('[data-act-delete]').count(), 1);
 
+        // The new card is visible before its shared demo state has committed.
+        await countIs(tab2, '.comment-card[aria-busy]', 0);
         const demoCheck = await tab2.evaluate(async key => {
           const state = JSON.parse(localStorage.getItem(key));
           const c1 = state.comments.find(c => c.title === 'Reviewer one note');

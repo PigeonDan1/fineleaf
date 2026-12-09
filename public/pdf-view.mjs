@@ -310,11 +310,12 @@ export function pdfViewer({fetchPdfMap, fetchPdfBytes, isReady, getPaperHash, de
   }
 
   // Convert each piece of a multi-column or multi-page block into pane coordinates.
-  function pieces(entry) {
+  function pieces(entry, geometry) {
     return entry.regions.map(region => {
-      const page = pages[region.page - 1].el;
+      const page = geometry?.[region.page - 1] || pages[region.page - 1].el;
       const [, y0, , y1] = region.rect;
-      return {region, top: page.offsetTop + y0 * page.clientHeight, height: (y1 - y0) * page.clientHeight};
+      const height = page.clientHeight;
+      return {region, top: page.offsetTop + y0 * height, height: (y1 - y0) * height};
     });
   }
 
@@ -332,12 +333,13 @@ export function pdfViewer({fetchPdfMap, fetchPdfBytes, isReady, getPaperHash, de
 
   function pdfAnchor(blocks, focus) {
     let best, bestFloat;
-    const top = pane.scrollTop, bottom = top + pane.clientHeight;
-    const pageDistance = pages.map(({el}) => Math.max(0, el.offsetTop - focus, focus - el.offsetTop - el.clientHeight));
+    const top = pane.scrollTop, viewport = pane.clientHeight, bottom = top + viewport;
+    const geometry = pages.map(({el}) => ({offsetTop: el.offsetTop, clientHeight: el.clientHeight}));
+    const pageDistance = geometry.map(el => Math.max(0, el.offsetTop - focus, focus - el.offsetTop - el.clientHeight));
     for (const {id, el, entry} of blocks) {
       if (entry.type === 'footnote') continue;
       const floating = isFloat(entry);
-      const parts = pieces(entry);
+      const parts = pieces(entry, geometry);
       const total = parts.reduce((sum, p) => sum + p.height, 0);
       let previous = 0;
       for (const part of parts) {
@@ -351,7 +353,7 @@ export function pdfViewer({fetchPdfMap, fetchPdfBytes, isReady, getPaperHash, de
           const [left, , right] = part.region.rect;
           const otherColumn = twoColumns(part.region.page) && (right <= .53 || left >= .47) &&
             regionColumn(part.region) !== column;
-          const score = gap + (otherColumn ? pane.clientHeight : 0);
+          const score = gap + (otherColumn ? viewport : 0);
           const current = floating ? bestFloat : best;
           if (!current || pageGap < current.pageGap || (pageGap === current.pageGap && score < current.score)) {
             const candidate = {id, el, pageGap, score, fraction: (previous + clamp(focus - part.top, 0, part.height)) / total};

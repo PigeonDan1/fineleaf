@@ -1265,3 +1265,23 @@ test('Built Worker serves bundled assets and runs the same core against a D1-com
   }), env), 201);
   assert.equal(flush.status, 'queued');
 });
+
+test('An up-to-date poll returns presence and Flush state and omits the thread snapshot', async t => {
+  const {call, sync} = fixture(t, 'none');
+  const token = await guest(call);
+  const state = await expect(await call('/api/state', {token}));
+  const headers = {'X-Fineleaf-Known-State': state.epoch + ':' + state.version};
+  const poll = () => call('/api/state', {token, headers}).then(response => expect(response));
+  const current = await poll();
+  assert.equal(current.comments, undefined);
+  assert.deepEqual(current.onlineUsers, ['Local Author']);
+  assert.equal(current.activeFlush, null);
+  const snapshot = await expect(await sync('/api/db/export'));
+  const {comment} = await expect(await call('/api/comments', {token, body: anchored('Alpha sentence')}), 201);
+  assert.equal((await poll()).comments[0].id, comment.id);
+  await expect(await sync('/api/db/import', {body: snapshot}));
+  const restored = await poll();
+  assert.equal(restored.version, state.version);
+  assert.notEqual(restored.epoch, state.epoch);
+  assert.deepEqual(restored.comments, []);
+});

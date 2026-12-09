@@ -2794,3 +2794,28 @@ mark.ann-mark.is-active,
 }
 .comment-card { overflow-wrap: anywhere; }
 .cc-head, .reply-head { flex-wrap: wrap; }
+
+.cc-sync {
+  color: var(--text-light);
+  font-size: 11px;
+}
+
+button[aria-busy="true"] { cursor: progress; }
+button[aria-busy="true"]::after {
+  content: "";
+  display: inline-block;
+  width: .7em;
+  height: .7em;
+  margin-inline-start: .35em;
+  border: 1.5px solid currentColor;
+  border-inline-end-color: transparent;
+  border-radius: 50%;
+  animation: fineleaf-working .8s linear infinite;
+}
+@keyframes fineleaf-working { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) {
+  button[aria-busy="true"]::after { animation: none; }
+}
+
+.user-row[data-saving] { cursor: progress; }
+.user-row[data-saving] .user-row-controls { opacity: .65; }

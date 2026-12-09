@@ -5,7 +5,7 @@ import { mutate } from './mutate.mjs';
 import { emptyPaper, paperBlocks } from './paper.mjs';
 import { preparePdf, servePdf } from './pdf.mjs';
 import { canManageWorkspace, identity } from './roles.mjs';
-import { changeRows, commit, exportSnapshot, importSnapshot, initialize, listPresence, readState, readThread } from './store.mjs';
+import { changeRows, commit, exportSnapshot, importSnapshot, initialize, listPresence, readAnchorContext, readState, readThread } from './store.mjs';
 import { checkOverlap, syncComments, syncPaper } from './sync.mjs';
 
 const authActions = new Map([
@@ -94,10 +94,11 @@ export function createApp({ seedPaper, seedComments = [], staticAsset = () => nu
     }
     if (method === 'GET' && ['/api/state', '/api/comments'].includes(pathname)) {
       const [state, onlineUsers] = await Promise.all([
-        readState(db, { flushDetails: canManageWorkspace(user.role) }), listPresence(db, user),
+        readState(db, {flushDetails: canManageWorkspace(user.role),
+          knownState: pathname === '/api/state' && request.headers.get('X-Fineleaf-Known-State')}), listPresence(db, user),
       ]);
-      const { version, paperHash, comments, activeFlush, lastFlush } = state;
-      return json({ ok: true, version, paperHash, comments, activeFlush, lastFlush, onlineUsers, ...identity(user) });
+      const { version, epoch, paperHash, comments, activeFlush, lastFlush } = state;
+      return json({ ok: true, version, epoch, paperHash, comments, activeFlush, lastFlush, onlineUsers, ...identity(user) });
     }
     if (method === 'GET' && pathname === '/api/history') {
       const { results } = await db.prepare('SELECT entry FROM review_audit ORDER BY id DESC LIMIT 200').all();
@@ -114,9 +115,8 @@ export function createApp({ seedPaper, seedComments = [], staticAsset = () => nu
       ['open', 'accepted'].includes(body.status);
 
     for (let attempt = 0; attempt < 5; attempt++) {
-      const state = threadId && !activating ? await readThread(db, decodeURIComponent(threadId)) :
-        await readState(db, { includePaper: true });
-      const paper = state.document ? JSON.parse(state.document) : emptyPaper;
+      const state = creating ? {comments: []} : threadId ? await readThread(db, decodeURIComponent(threadId))
+        : await readState(db, {includePaper: true});
       const before = structuredClone(state.comments);
       let result;
       if (syncing) {
@@ -126,13 +126,19 @@ export function createApp({ seedPaper, seedComments = [], staticAsset = () => nu
             action: 'sync_pdf', title: 'PDF updated', hash: result.data.hash }];
         } else {
           const sync = pathname === '/api/sync/paper' ? syncPaper : syncComments;
-          result = await sync(db, state, body, paper, user);
+          result = await sync(db, state, body, state.document ? JSON.parse(state.document) : emptyPaper, user);
         }
       } else {
         result = mutate({ method, pathname, body, user, state });
         const item = result.data.comment;
         const restoring = activating && before.find(c => c.id === item?.id)?.status === 'dismissed';
-        if (creating || (restoring && item.anchorStatus !== 'orphaned')) checkOverlap(paperBlocks(paper), item, before);
+        if (creating || (restoring && item.anchorStatus !== 'orphaned')) {
+          const context = await readAnchorContext(db, item);
+          if (creating) Object.assign(state, {version: context.version, epoch: context.epoch});
+          else if (context.version !== state.version || context.epoch !== state.epoch) continue;
+          const paper = context.document ? JSON.parse(context.document) : emptyPaper;
+          checkOverlap(paperBlocks(paper), item, context.anchors);
+        }
       }
       const writes = [...changeRows(db, before, state.comments), ...result.statements];
       if (!writes.length && !result.entries.length) return json({ ok: true, ...result.data, version: state.version });

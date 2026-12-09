@@ -77,20 +77,38 @@ export async function initialize(db, seedPaper, seedComments = []) {
   await db.batch(statements);
 }
 
-export async function readState(db, { includePaper = false, flushDetails } = {}) {
+export async function readState(db, { includePaper = false, flushDetails, knownState } = {}) {
+  // LIMIT 0 skips the comment and reply scans together in the same D1 batch.
+  const conditionalRows = sql => knownState ? db.prepare(sql + ` LIMIT (SELECT CASE
+    WHEN ${snapshotEpoch} || ':' || version = ? THEN 0 ELSE -1 END FROM review_revision WHERE id=1)`).bind(knownState)
+    : db.prepare(sql);
   const [meta, roots, replies, active, last] = await db.batch([
     db.prepare(`SELECT version, ${snapshotEpoch} AS epoch, hash AS paperHash ${includePaper ? ',document' : ''}
       FROM review_revision LEFT JOIN review_paper USING(id) WHERE review_revision.id=1`),
-    db.prepare('SELECT payload FROM review_comments WHERE archived=0 ORDER BY rowid'),
-    db.prepare(`SELECT r.comment_id,r.payload FROM review_replies r JOIN review_comments c
+    conditionalRows('SELECT payload FROM review_comments WHERE archived=0 ORDER BY rowid'),
+    conditionalRows(`SELECT r.comment_id,r.payload FROM review_replies r JOIN review_comments c
       ON c.id=r.comment_id WHERE c.archived=0 ORDER BY r.rowid`),
     ...(flushDetails === undefined ? [] : flushStateQueries(db)),
   ]);
   const comments = roots.results.map(row => ({...JSON.parse(row.payload), replies: []}));
   const byId = new Map(comments.map(c => [c.id, c]));
   for (const r of replies.results) byId.get(r.comment_id).replies.push(JSON.parse(r.payload));
-  return { ...meta.results[0], comments,
+  const revision = meta.results[0];
+  return { ...revision, comments: knownState === revision.epoch + ':' + revision.version ? undefined : comments,
     ...(active && flushState(active.results[0], last.results[0], flushDetails)) };
+}
+
+// A single-block selection can overlap another root in that block or any
+// multi-block annotation. Spanning selections need all candidate roots.
+export async function readAnchorContext(db, {blockId, endBlockId}) {
+  const [meta, roots] = await db.batch([
+    db.prepare(`SELECT version, ${snapshotEpoch} AS epoch, document
+      FROM review_revision LEFT JOIN review_paper USING(id) WHERE review_revision.id=1`),
+    db.prepare(`SELECT payload FROM review_comments WHERE archived=0 AND
+      (? OR payload->>'$.blockId'=? OR payload->>'$.endBlockId' IS NOT NULL) ORDER BY rowid`)
+      .bind(endBlockId && endBlockId !== blockId ? 1 : 0, blockId),
+  ]);
+  return {...meta.results[0], anchors: roots.results.map(row => JSON.parse(row.payload))};
 }
 
 // Read the revision and one active thread from the same SQLite snapshot.
